@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft 0.1 (2026-11-09) |
-| Namespace | `urn:x-aua:remote-ui:0` (pending approval; `:0` = experimental, a breaking change bumps it to `:1`) |
+| Namespace | `urn:xmpuhi:remote-ui:0` (pending approval; `:0` = experimental, a breaking change bumps it to `:1`) |
 | Roles | **Provider**: an XMPP entity (usually a bot) that offers a UI. **Client**: an XMPP client that renders it. |
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
@@ -48,7 +48,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 | | Level 1 - standard | Level 2 - live UI (this spec) |
 |---|---|---|
-| Protocol | XEP-0050 + XEP-0004 (+0122, 0141, 0221) | `urn:x-aua:remote-ui:0` |
+| Protocol | XEP-0050 + XEP-0004 (+0122, 0141, 0221) | `urn:xmpuhi:remote-ui:0` |
 | Works in | Any client with ad-hoc command support | Our client |
 | Layout | Linear form, optional pages/sections | Boxes, grids, tabs, groups |
 | Interaction | Fill in the form, press Complete | Per-widget events, instant feedback |
@@ -67,7 +67,7 @@ Our client **MUST** support both levels. It uses Level 2 when the provider adver
 The provider's `disco#info` MUST include:
 
 ```xml
-<feature var="urn:x-aua:remote-ui:0"/>
+<feature var="urn:xmpuhi:remote-ui:0"/>
 <feature var="http://jabber.org/protocol/commands"/>
 <feature var="jabber:x:data"/>
 <feature var="urn:xmpp:bob"/>
@@ -82,11 +82,11 @@ A provider can offer several UIs. They are listed as `disco#items` on our node:
 
 ```xml
 <iq type="get" to="thermo@example.org/bot" id="d2">
-  <query xmlns="http://jabber.org/protocol/disco#items" node="urn:x-aua:remote-ui:0"/>
+  <query xmlns="http://jabber.org/protocol/disco#items" node="urn:xmpuhi:remote-ui:0"/>
 </iq>
 
 <iq type="result" from="thermo@example.org/bot" id="d2">
-  <query xmlns="http://jabber.org/protocol/disco#items" node="urn:x-aua:remote-ui:0">
+  <query xmlns="http://jabber.org/protocol/disco#items" node="urn:xmpuhi:remote-ui:0">
     <item jid="thermo@example.org/bot" node="thermostat" name="Thermostat"/>
     <item jid="thermo@example.org/bot" node="schedule"   name="Weekly schedule"/>
   </query>
@@ -101,12 +101,12 @@ The client advertises the core feature plus every **optional widget set** it sup
 
 | Feature | Widgets it enables |
 |---|---|
-| `urn:x-aua:remote-ui:0` | Core set (section 6) |
-| `urn:x-aua:remote-ui:0#table` | `table` |
-| `urn:x-aua:remote-ui:0#chart` | `chart` |
-| `urn:x-aua:remote-ui:0#media` | `audio`, `video` |
-| `urn:x-aua:remote-ui:0#remote-media` | `https:` sources for `image`/`audio`/`video` |
-| `urn:x-aua:remote-ui:0#upload` | `file` |
+| `urn:xmpuhi:remote-ui:0` | Core set (section 6) |
+| `urn:xmpuhi:remote-ui:0#table` | `table` |
+| `urn:xmpuhi:remote-ui:0#chart` | `chart` |
+| `urn:xmpuhi:remote-ui:0#media` | `audio`, `video` |
+| `urn:xmpuhi:remote-ui:0#remote-media` | `https:` sources for `image`/`audio`/`video` |
+| `urn:xmpuhi:remote-ui:0#upload` | `file` |
 
 A provider **MUST NOT** send a widget from an optional set the client didn't advertise. It learns the client's features from caps or a `disco#info` to the client's full JID. A client **MUST** reject a UI that contains an element it doesn't know (section 9.1).
 
@@ -115,7 +115,7 @@ A provider **MUST NOT** send a widget from an optional set the client didn't adv
 ## 5. The `<ui>` document
 
 ```xml
-<ui xmlns="urn:x-aua:remote-ui:0" node="thermostat" session="48ff3e00a1b2c3d4" rev="1" struct="1">
+<ui xmlns="urn:xmpuhi:remote-ui:0" node="thermostat" session="48ff3e00a1b2c3d4" rev="1" struct="1">
   <x xmlns="jabber:x:data" type="form">            <!-- 1. data model (XEP-0004) -->
     <title>Thermostat</title>
     <field var="target" type="text-single" label="Target">
@@ -260,13 +260,42 @@ An input sends an event only if it has an `event` attribute. `trigger` then says
 
 ## 7. Interaction
 
+All stanzas pass through the user's XMPP server. It's left out of the diagram.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client (alice@example.org/laptop)
+    participant P as Provider (thermo@example.org/bot)
+
+    Note over C,P: Discovery (section 4)
+    C->>P: presence (directed)
+    P-->>C: presence + caps
+    C->>P: iq get disco#info (skipped if caps hash is cached)
+    P-->>C: features incl. urn:xmpuhi:remote-ui:0
+    C->>P: iq get disco#items node=remote-ui
+    P-->>C: list of UIs
+
+    Note over C,P: Session (section 7)
+    C->>P: iq get: get-ui node=thermostat
+    P-->>C: iq result: ui (session, rev=1, struct=1)
+    C->>P: iq get: BoB data cid=... (for an image widget)
+    P-->>C: iq result: BoB data (image bytes)
+    C->>P: iq set: event source=up rev=1 + submit form
+    P-->>C: iq result: patch rev=2
+    P--)C: message headline: patch rev=3 (push)
+    P--)C: message headline: ui rev=4 struct=4 (structural push)
+    C->>P: iq set: close
+    P-->>C: iq result
+```
+
 ### 7.1 Open a UI
 
 Before `get-ui`, the client MUST send a directed presence to the provider's full JID, unless they already share a presence subscription. Directed presence makes the server tell the provider automatically when the client goes offline (RFC 6121 §4.6), so the provider can clean up.
 
 ```xml
 <iq type="get" to="thermo@example.org/bot" id="u1">
-  <get-ui xmlns="urn:x-aua:remote-ui:0" node="thermostat"/>
+  <get-ui xmlns="urn:xmpuhi:remote-ui:0" node="thermostat"/>
 </iq>
 ```
 
@@ -278,7 +307,7 @@ Before `get-ui`, the client MUST send a directed presence to the provider's full
 
 ```xml
 <iq type="set" to="thermo@example.org/bot" id="u2">
-  <event xmlns="urn:x-aua:remote-ui:0" session="48ff3e00a1b2c3d4" rev="1" source="up" name="temp_up">
+  <event xmlns="urn:xmpuhi:remote-ui:0" session="48ff3e00a1b2c3d4" rev="1" source="up" name="temp_up">
     <x xmlns="jabber:x:data" type="submit">
       <field var="target"><value>21</value></field>
       <field var="note"><value>hello &lt;from&gt; Pascal &amp; uxmpp</value></field>
@@ -304,7 +333,7 @@ Before `get-ui`, the client MUST send a directed presence to the provider's full
 ### 7.3 Patches (value changes)
 
 ```xml
-<patch xmlns="urn:x-aua:remote-ui:0" session="48ff3e00a1b2c3d4" rev="2">
+<patch xmlns="urn:xmpuhi:remote-ui:0" session="48ff3e00a1b2c3d4" rev="2">
   <set id="temp" text="22 °C"/>
   <set var="target"><value>22</value></set>
   <set id="cam" src="cid:sha1+...@bob.xmpp.org"/>
@@ -331,7 +360,7 @@ At any time the provider may send a `<patch>`, or a full `<ui>` for structural c
 
 ```xml
 <message type="headline" to="client@example.org/laptop" from="thermo@example.org/bot">
-  <patch xmlns="urn:x-aua:remote-ui:0" session="48ff3e00a1b2c3d4" rev="3">
+  <patch xmlns="urn:xmpuhi:remote-ui:0" session="48ff3e00a1b2c3d4" rev="3">
     <set id="status" text="Saved at 11:14:59"/>
   </patch>
   <no-store xmlns="urn:xmpp:hints"/>
@@ -362,7 +391,7 @@ XMPP delivers stanzas between two entities in order (RFC 6120 §10.1). That cove
 
 ```xml
 <iq type="set" to="thermo@example.org/bot" id="u9">
-  <close xmlns="urn:x-aua:remote-ui:0" session="48ff3e00a1b2c3d4"/>
+  <close xmlns="urn:xmpuhi:remote-ui:0" session="48ff3e00a1b2c3d4"/>
 </iq>
 ```
 
@@ -375,7 +404,7 @@ The provider ends a session when any of these happens:
 A provider can end a session itself with a push:
 
 ```xml
-<closed xmlns="urn:x-aua:remote-ui:0" session="..." reason="shutdown|timeout|replaced|revoked"/>
+<closed xmlns="urn:xmpuhi:remote-ui:0" session="..." reason="shutdown|timeout|replaced|revoked"/>
 ```
 
 Each session is bound to the **full JID** that opened it.
@@ -390,7 +419,7 @@ Errors use standard RFC 6120 stanza error conditions. Where more detail helps, a
 <iq type="error" id="u2" from="thermo@example.org/bot">
   <error type="modify">
     <not-acceptable xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/>
-    <invalid-value xmlns="urn:x-aua:remote-ui:0" var="note" reason="too-long"/>
+    <invalid-value xmlns="urn:xmpuhi:remote-ui:0" var="note" reason="too-long"/>
   </error>
 </iq>
 ```

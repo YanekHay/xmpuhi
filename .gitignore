@@ -1,0 +1,41 @@
+# --- Free Pascal / Lazarus ---
+lib/
+backup/
+*.o
+*.ppu
+*.a
+*.compiled
+*.or
+*.rsj
+*.lps
+*.res
+*.dbg
+*.exe
+client/xmpuhi
+client/tests/runtests
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Local dev server: never commit keys, certs or passwords ---
+server/certs/
+*.key
+*.pem
+.env
+accounts.local.*
+
+# --- Editors / OS ---
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Scratch ---
+_tmp/

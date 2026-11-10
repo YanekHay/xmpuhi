@@ -1,0 +1,12 @@
+# tests - conformance tests
+
+Test ids come from [SPEC §11](../docs/02-spec/SPEC.md#11-conformance-tests). Name every test after its id.
+
+| Folder | Ids | Runs against | Tool |
+|---|---|---|---|
+| `provider/` | P-01 .. P-19 | `bots.thermostat`, `bots.poll` (each test runs on both) | pytest + slixmpp test clients |
+| `client/` | C-01 .. C-20 | our client, fed by `bots.evil` | scripted runs + client log assertions |
+
+Unit tests for the client's parser and session logic live in `client/tests/` (fpcunit).
+
+They all need the local Prosody from [SETUP.md](../docs/00-getting-started/SETUP.md) to be running.

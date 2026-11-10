@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xmpuhi-bots"
+version = "0.0.0"
+description = "Reference remote-UI providers (bots) and provider conformance tests"
+requires-python = ">=3.10"
+dependencies = [
+    "slixmpp>=1.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
+[tool.setuptools.packages.find]
+include = ["bots*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/provider"]
+asyncio_mode = "auto"

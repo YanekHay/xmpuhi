@@ -1,6 +1,6 @@
 # Remote UI over XMPP - Project Plan
 
-**Team:** 2 people. **Deadline:** Tuesday 2026-12-01. **Protocol:** see [SPEC.md](SPEC.md). **Background explainer:** [PROJECT-PLAN.md](PROJECT-PLAN.md) (to be moved to `docs/EXPLAINER.md`).
+**Team:** 2 people. **Deadline:** Tuesday 2026-12-01. **Protocol:** see [SPEC.md](../02-spec/SPEC.md). **Setup:** see [SETUP.md](../00-getting-started/SETUP.md).
 
 ---
 
@@ -8,7 +8,7 @@
 
 We'll build a lightweight XMPP desktop client in Free Pascal/Lazarus, on top of the professor's [uxmpp](https://github.com/norayr/uxmpp) library, which we'll modernise and fix along the way. Any contact (a bot, a device, a service) can give the user an interactive control panel through it.
 
-The client finds capable contacts with standard service discovery and entity capabilities. It renders standard XEP-0050/XEP-0004 forms for any provider. For providers that speak our small extension (`urn:x-aua:remote-ui:0`), it renders a live UI: a layout of widgets including media, per-widget events, and updates pushed by the provider.
+The client finds capable contacts with standard service discovery and entity capabilities. It renders standard XEP-0050/XEP-0004 forms for any provider. For providers that speak our small extension (`urn:xmpuhi:remote-ui:0`), it renders a live UI: a layout of widgets including media, per-widget events, and updates pushed by the provider.
 
 Everything that already exists as an XEP is reused. Our namespace only adds layout, events, patches and pushes. Both sides validate everything they receive. We also deliver reference providers in Python (slixmpp), a protocol spec, conformance tests, and our uxmpp fixes as upstream pull requests.
 
@@ -64,28 +64,86 @@ Timebox for U1-U3: **3 working days.** If TLS 1.3 isn't fixed by then, temporari
 
 ## 5. Architecture
 
+### 5.1 System
+
+```mermaid
+flowchart LR
+    subgraph laptop["User's machine (WSL)"]
+        client["xmpuhi client<br/>Lazarus / Free Pascal"]
+    end
+    subgraph server["XMPP server"]
+        prosody["Prosody<br/>routes stanzas, roster, auth"]
+    end
+    subgraph providers["Providers (Python, slixmpp)"]
+        thermo["thermostat bot"]
+        poll["poll bot"]
+        evil["evil bot<br/>(tests only)"]
+    end
+    gajim["Standard client<br/>e.g. Gajim"]
+
+    client <-->|"TLS 1.3 c2s<br/>Level 1 + Level 2"| prosody
+    gajim <-->|"TLS c2s<br/>Level 1 only (XEP-0050)"| prosody
+    prosody <--> thermo
+    prosody <--> poll
+    prosody <--> evil
 ```
-client/
-  net/        uxmpp fork (git submodule) + XmppSession: login, roster, presence, iq tracker
-  services/   Disco + caps cache, BoB cache, ping, version
-  rui/        RuiModel      - plain Pascal objects for <ui>, fields, widgets (no LCL!)
-              RuiParser     - XML -> model, with ALL limits from SPEC §9.1
-              RuiSession    - rev/struct, event queue (1 in flight), patch apply, dirty tracking
-  view/       RuiRenderer   - model -> LCL controls, one shared handler, orient=auto
-              Level1Form    - XEP-0050 command runner using the same renderer
-              MainForm      - login, contact bar (roster + UI badge), UI host panel
-bots/
-  common/     slixmpp base: auth policy, session store, validation (SPEC §10)
-  thermostat/ core widgets, pushes, image via BoB
-  poll/       structural updates (new full <ui> per question), radio, progress, table, chart
-  evil/       sends every malicious case in SPEC §11 C-xx
-tests/
-  provider/   pytest, P-01 .. P-19, run against both bots
-  client/     fpcunit for RuiParser/RuiSession (headless) + scripted runs against bots/evil
-docs/         EXPLAINER.md, setup guide, report
+
+Every connection goes outward to the server. The client and providers never connect to each other directly.
+
+### 5.2 Client internals
+
+```mermaid
+flowchart TB
+    subgraph view["view/ (LCL)"]
+        main["MainForm<br/>login, contact bar, UI host"]
+        render["RuiRenderer<br/>model → controls, orient=auto"]
+        l1["Level1Form<br/>XEP-0050 runner"]
+    end
+    subgraph rui["rui/ (no LCL - unit-testable)"]
+        parser["RuiParser<br/>XML → model + SPEC §9.1 limits"]
+        model["RuiModel<br/>fields, widgets"]
+        session["RuiSession<br/>rev/struct, event queue, dirty fields"]
+    end
+    subgraph services["services/"]
+        disco["Disco + caps cache"]
+        bob["BoB cache (images)"]
+        misc["ping, version,<br/>service-unavailable"]
+    end
+    subgraph net["net/"]
+        link["XmppLink<br/>SendIQ by id+from, OnStanza"]
+    end
+    uxmpp[("vendor/uxmpp<br/>fork, submodule")]
+
+    main --> render
+    main --> l1
+    main --> disco
+    render --> model
+    l1 --> render
+    render -- "widget events" --> session
+    session -- "patches" --> render
+    session --> parser
+    parser --> model
+    session --> link
+    disco --> link
+    bob --> link
+    misc --> link
+    link --> uxmpp
 ```
 
 **Important:** `rui/` must not depend on LCL. Then the parser and session logic can be unit-tested headless, and the network and UI halves can be built in parallel.
+
+### 5.3 Repository layout
+
+```
+client/            Lazarus app (net/, services/, rui/, view/, tests/)
+bots/              Python providers (common/, thermostat/, poll/, evil/)
+tests/provider/    pytest, P-01 .. P-19, run against the bots
+tests/client/      scripted client runs against bots/evil (C-01 .. C-20)
+vendor/uxmpp/      git submodule: our uxmpp fork (U1-U10)
+server/prosody/    Prosody dev config
+scripts/           dev helper scripts (certificates, ...)
+docs/              00-getting-started, 01-plan, 02-spec (later: 03-report)
+```
 
 ---
 
@@ -125,13 +183,11 @@ The spec defines everything. If a widget isn't implemented, the client simply do
 
 ---
 
-## 9. Environment (WSL2 Ubuntu)
+## 9. Environment
 
-1. `sudo apt install fpc lazarus prosody python3-venv openssl git`
-2. Prosody: VirtualHost `localhost`, `c2s_require_encryption = true`, generate the cert, add accounts `alice`, `thermo`, `poll`, `evil`, `mallory`.
-3. Make our client trust the local cert (U3: extra CA file option). Never turn verification off.
-4. `python3 -m venv .venv && pip install slixmpp pytest`
-5. Smoke test: Gajim (or `slixmpp` example client) can log in as `alice` and run the thermostat's ad-hoc command. That proves the Level-1 path before our client exists.
+WSL2 Ubuntu with Prosody, a local CA so certificate verification stays on, and accounts `alice`, `thermo`, `poll`, `evil`, `mallory`. Step by step: [SETUP.md](../00-getting-started/SETUP.md).
+
+The first smoke test is Gajim logging in as `alice` and running the thermostat's ad-hoc command. That proves the Level-1 path before our client exists.
 
 ---
 
@@ -149,7 +205,7 @@ The spec defines everything. If a widget isn't implemented, the client simply do
 
 ## 11. Questions for the professor
 
-1. Is the namespace `urn:x-aua:remote-ui:0` OK, or should we name it after your project or organisation?
+1. Is the namespace `urn:xmpuhi:remote-ui:0` (named after our project) OK?
 2. Do you want our uxmpp fixes as pull requests on `norayr/uxmpp`? Any preferences on commit style?
 3. Is the two-level design (XEP-0050 fallback + our live-UI extension) what you had in mind?
 4. Is Linux desktop enough for Dec 1, with phones as future work?

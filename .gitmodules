@@ -1,0 +1,3 @@
+[submodule "vendor/uxmpp"]
+	path = vendor/uxmpp
+	url = https://github.com/norayr/uxmpp.git
