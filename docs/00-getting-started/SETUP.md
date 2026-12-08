@@ -2,13 +2,16 @@
 
 Everything builds and runs **inside WSL**. Open the repo from the WSL side (`\\wsl$\...`, or clone it inside the Linux home), not from `/mnt/d`. Lazarus builds on `/mnt/*` are slow, and file permissions there break `chmod`.
 
-> Status: these steps haven't been run end to end yet. Fix this file when something differs.
+> Status: `scripts/setup-wsl.sh` verified on Ubuntu 26.04 (WSL2) on 2026-12-08: Prosody serves TLS 1.3 with a verified cert, and all five accounts log in. Tools: fpc 3.2.2, lazbuild 4.4, OpenSSL 3.5.
+> `prosodyctl about` run without sudo prints "unable to find the configuration file". That's harmless: the config is only readable by root.
+
+**Quick path:** `bash scripts/setup-wsl.sh` does steps 1 and 3-5 in one go. It's idempotent, so it's safe to re-run. It asks for your sudo password once, puts random account passwords in `.env`, and creates the venv in `~/.venvs/xmpuhi` and the symlink `~/xmpuhi` → repo. The steps below explain what it does.
 
 ## 1. Packages
 
 ```bash
 sudo apt update
-sudo apt install -y git fpc lazarus prosody openssl python3-venv
+sudo apt install -y git fpc lazarus libgtk2.0-dev prosody openssl python3-venv
 ```
 
 ## 2. Clone with the uxmpp submodule
