@@ -60,6 +60,21 @@ Each item: **reproduce it first** (write down the failing trace or test), fix it
 
 Timebox for U1-U3: **3 working days.** If TLS 1.3 isn't fixed by then, temporarily cap at 1.2 behind a flag so the rest of the team isn't blocked, and keep working on U2 alongside.
 
+### 4.1 Progress (branch `fix/openssl3-tls13-login` in `vendor/uxmpp`, one commit per fix, meant for an upstream merge request)
+
+Regression check: `tests/uxmpp/login_spike` (headless login, prints the stanza trace; exit 0 = logged in). Build with `lazbuild --ws=gtk2 tests/uxmpp/login_spike.lpi`.
+
+| Item | Reproduced (2026-12-08, Ubuntu 26.04, OpenSSL 3.5.5, Prosody) | Fix | Status |
+|---|---|---|---|
+| U0 (new) | uxmpp doesn't compile with Lazarus 4.4: `FileExistsUTF8`/`DeleteFileUTF8` not found in `synautil.pas` | Use SysUtils `FileExists`/`DeleteFile` (UTF-8 on Linux), drop `FileUtil` | done |
+| U1 | After `<proceed/>`: `ERROR: -2`, then a hang. uxmpp only tries `libssl.so` / `.so.0.9.x`; Ubuntu has `libssl.so.3`. `SSLv23_method` and `SSL_get_peer_certificate` no longer exist. | Add `.3`, `.1.1`, `.1.0.0` to the library versions; fall back to `TLS_method` and `SSL_get1_peer_certificate` | done |
+| U2 | TLS handshake OK, then a silent freeze (new stream header never sent). With the client capped at TLS 1.2 (via `OPENSSL_CONF`) login proceeds, so TLS 1.3 is confirmed as the trigger. | Clear `SSL_MODE_AUTO_RETRY`; in `RecvBuffer`, return 0 bytes instead of blocking when only a non-data record (session ticket) was read; min version TLS 1.2 | done: TLS 1.3 login works, TLS 1.2 still works |
+| U4 | `<failure><malformed-request/><text>Invalid username or password.` | SASL identity = localpart (RFC 6120 §6.3.8), for PLAIN, DIGEST-MD5 and CRAM-MD5 | done |
+| U3 | - | - | open: verification is still off (`SSL_VERIFY_NONE`) |
+| new | When TLS setup fails, uxmpp reports the error but never disconnects, so the caller hangs | Disconnect on `OnSSLFailed` | open |
+| new | `TXmpp.Create` makes an LCL `TTimer`, so uxmpp fails under the `nogui` widgetset ("No timers available") | Use a non-LCL timer (with U6) | open |
+| new | `DoOnDebugXML` only processes chunks that contain `<`: matches U5 (chunks without `<` dropped) | (U5) | confirmed in code, open |
+
 ---
 
 ## 5. Architecture
