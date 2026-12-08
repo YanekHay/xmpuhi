@@ -13,6 +13,7 @@ backup/
 *.exe
 client/xmpuhi
 client/tests/runtests
+tests/uxmpp/login_spike
 
 # --- Python ---
 __pycache__/
