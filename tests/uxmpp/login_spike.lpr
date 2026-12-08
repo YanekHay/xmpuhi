@@ -6,8 +6,16 @@ program login_spike;
   that goes in or out, with timestamps. Exit code 0 = logged in, 1 = failed,
   2 = timed out. Run it after every uxmpp fix as a regression check.
 
-  Usage:  login_spike [account] [timeout-seconds]     (default: alice 20)
-  Reads   <repo>/.env  (XMPUHI_<ACCOUNT>_PASSWORD, XMPUHI_HOST)
+  Usage:  login_spike [account | user@domain] [timeout-seconds]   (default: alice 20)
+
+  Local test account (alice, thermo, ...):
+          password from <repo>/.env (XMPUHI_<ACCOUNT>_PASSWORD), host XMPUHI_HOST.
+  Any other account (a full JID, e.g. you@nil.am):
+          password from the environment variable XMPUHI_PASSWORD (never from
+          the command line, so it stays out of shell history); connects to the
+          JID's domain on port 5222 (uxmpp has no SRV lookup yet).
+
+  NOTE: until U3 is done uxmpp does NOT verify the server certificate.
 }
 {$mode delphi}{$H+}
 
@@ -34,10 +42,14 @@ procedure TSpike.OnDebug(Sender: TObject; Value: string);
 var
   P: Integer;
 begin
-  // never print credentials: SASL PLAIN payload is just base64
-  if Pos('<auth', Value) > 0 then
+  // never print credentials: SASL PLAIN payload is just base64.
+  // Match only the client's <auth ...> element, not e.g. the server's
+  // <authentication xmlns='urn:xmpp:sasl:2'> stream feature.
+  P := Pos('<auth ', Value);
+  if P = 0 then
+    P := Pos('<auth>', Value);
+  if P > 0 then
   begin
-    P := Pos('<auth', Value);
     while (P <= Length(Value)) and (Value[P] <> '>') do Inc(P);
     Value := Copy(Value, 1, P) + '[redacted]</auth>';
   end;
@@ -80,7 +92,7 @@ var
   Env: TStringList;
   Spike: TSpike;
   X: TXmpp;
-  Account, Host: string;
+  Account, Host, Jid, Password: string;
   TimeoutSec: Integer;
   Deadline: TDateTime;
 begin
@@ -90,9 +102,36 @@ begin
   if ParamCount >= 2 then TimeoutSec := StrToIntDef(ParamStr(2), 20);
 
   Application.Initialize;
-  Env := RepoEnv;
-  Host := Env.Values['XMPUHI_HOST'];
-  if Host = '' then Host := 'localhost';
+  Env := TStringList.Create;
+  if Pos('@', Account) > 0 then
+  begin
+    // real account: user@domain, password only from the environment
+    Jid := Account;
+    // uxmpp connects to Host and also sends it as the stream "to", so the
+    // server must be reachable at the JID's domain itself (no SRV lookup yet)
+    Host := Copy(Jid, Pos('@', Jid) + 1, MaxInt);
+    Password := GetEnvironmentVariable('XMPUHI_PASSWORD');
+    if Password = '' then
+    begin
+      Log('*** XMPUHI_PASSWORD is not set. Run:  read -rs XMPUHI_PASSWORD && export XMPUHI_PASSWORD');
+      Halt(1);
+    end;
+  end
+  else
+  begin
+    // local test account from .env
+    Env.Free;
+    Env := RepoEnv;
+    Host := Env.Values['XMPUHI_HOST'];
+    if Host = '' then Host := 'localhost';
+    Jid := Account + '@' + Host;
+    Password := Env.Values['XMPUHI_' + UpperCase(Account) + '_PASSWORD'];
+    if Password = '' then
+    begin
+      Log('*** no XMPUHI_' + UpperCase(Account) + '_PASSWORD in .env');
+      Halt(1);
+    end;
+  end;
 
   Spike := TSpike.Create;
   // uxmpp creates an LCL TTimer: this fails ("No timers available") when built
@@ -109,8 +148,8 @@ begin
   try
     X.Host := Host;
     X.Port := '5222';
-    X.JabberID := Account + '@' + Host;
-    X.Password := Env.Values['XMPUHI_' + UpperCase(Account) + '_PASSWORD'];
+    X.JabberID := Jid;
+    X.Password := Password;
     X.Resource := 'spike';
     X.OnDebugXML := Spike.OnDebug;
     X.OnLogin := Spike.OnLogin;
@@ -118,6 +157,7 @@ begin
     X.OnError := Spike.OnError;
 
     Log(Format('connecting %s to %s:5222 (timeout %ds)', [X.JabberID, Host, TimeoutSec]));
+    Log('WARNING: server certificate is NOT verified yet (uxmpp U3 open)');
     X.Login;
 
     Deadline := Now + TimeoutSec / SecsPerDay;
