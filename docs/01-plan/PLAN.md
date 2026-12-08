@@ -1,6 +1,6 @@
 # Remote UI over XMPP - Project Plan
 
-**Team:** 2 people. **Deadline:** Tuesday 2026-12-01. **Protocol:** see [SPEC.md](../02-spec/SPEC.md). **Setup:** see [SETUP.md](../00-getting-started/SETUP.md).
+**Team:** 2 people. **Intermediate checkpoint:** Wednesday 2026-12-09. **Final deadline:** Tuesday 2026-12-15. **Protocol:** see [SPEC.md](../02-spec/SPEC.md). **Setup:** see [SETUP.md](../00-getting-started/SETUP.md). **Progress:** see [PROGRESS.md](../03-progress/PROGRESS.md).
 
 ---
 
@@ -30,7 +30,7 @@ Everything that already exists as an XEP is reused. Our namespace only adds layo
 
 ## 3. What uxmpp looks like today
 
-Checked against the repo, 2 commits, last updated 2009 plus a Lazarus port:
+Checked against the repo, 2 commits, last updated 2009 plus a Lazarus port. (This is the starting point; U0, U1, U2 and U4 are now fixed, see §4.1.)
 
 - `source/uxmpp.pas` (about 1,400 lines). `TXmpp` has chat, rooms, roster, presence and vCard events. `SendCommand(XML)` is **private**, and there is no generic stanza hook.
 - `source/tcpsynapse/`: a bundled, old copy of **Synapse** for sockets and OpenSSL.
@@ -60,7 +60,9 @@ Each item: **reproduce it first** (write down the failing trace or test), fix it
 
 Timebox for U1-U3: **3 working days.** If TLS 1.3 isn't fixed by then, temporarily cap at 1.2 behind a flag so the rest of the team isn't blocked, and keep working on U2 alongside.
 
-### 4.1 Progress (branch `fix/openssl3-tls13-login` in `vendor/uxmpp`, one commit per fix, meant for an upstream merge request)
+### 4.1 Progress
+
+Fork: [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), branch `fix/openssl3-tls13-login`, one commit per fix, meant for an upstream pull request. Root causes and verification in detail: [PROGRESS.md §3](../03-progress/PROGRESS.md#3-uxmpp-fixes).
 
 Regression check: `tests/uxmpp/login_spike` (headless login, prints the stanza trace; exit 0 = logged in). Build with `lazbuild --ws=gtk2 tests/uxmpp/login_spike.lpi`.
 
@@ -157,7 +159,8 @@ tests/client/      scripted client runs against bots/evil (C-01 .. C-20)
 vendor/uxmpp/      git submodule: our uxmpp fork (U1-U10)
 server/prosody/    Prosody dev config
 scripts/           dev helper scripts (certificates, ...)
-docs/              00-getting-started, 01-plan, 02-spec (later: 03-report)
+tests/uxmpp/       login_spike: headless login regression check for uxmpp
+docs/              00-getting-started, 01-plan, 02-spec, 03-progress (later: 04-report)
 ```
 
 ---
@@ -177,12 +180,16 @@ docs/              00-getting-started, 01-plan, 02-spec (later: 03-report)
 
 ## 7. Timeline
 
+The original three-week timeline (9 Nov - 1 Dec) no longer applies: the deadline moved to **15 Dec**, and work started on 8 Dec. Scope is **not** cut (decision of 2026-12-08), so the schedule is compressed:
+
 | Dates | A - Network | B - UI & protocol | Milestone (done when...) |
 |---|---|---|---|
-| **Mon 9 - Sun 15 Nov** | WSL + Prosody + repo. Fork uxmpp. U1, U2, U3, U4. | Finish SPEC v0.2 and send it to the professor with the questions (§10). `bots/common` + thermostat: disco, caps, Level-1 command, get-ui, events. P-01..P-14. | Our client logs in with **TLS 1.3 and a verified cert**. Thermostat passes P-01..P-14. SPEC sent. |
-| **Mon 16 - Sun 22 Nov** | U5, U6, U7. MainForm: login, contact bar, caps/disco, UI badge. RuiSession: get-ui, events, patches, pushes, rev rules. Start `bots/evil`. | RuiModel + RuiParser with all limits (fpcunit). Renderer: core widgets + vbox/hbox/grid/group/tabs/scroll. Level1Form. | **End-to-end demo:** pick the thermostat in the contact bar → UI appears → `+` changes the label → pushed "Saved at" appears. |
-| **Mon 23 - Sun 29 Nov** | C-01..C-20 against `bots/evil`. Authorization + offline cleanup (P-15, P-17, P-18). U8. Bug fixing. | Poll bot (structural updates, table, chart). Image via BoB. `orient="auto"`. P-15..P-19. Optional sets as time allows. | All MUST tests green. Resizing re-arranges `orient="auto"` boxes. Poll bot works. |
-| **Mon 30 Nov - Tue 1 Dec** | Upstream PRs opened | Report | Report + demo video + README setup guide. **Submit.** |
+| **Tue 8 Dec** ✅ | WSL + Prosody + repo. Fork uxmpp. U0, U1, U2, U4. | Plan, SPEC draft 0.1. | uxmpp logs in over **TLS 1.3** ([PROGRESS.md](../03-progress/PROGRESS.md)). |
+| **Wed 9 Dec** (checkpoint) | U3 (verified cert, hostname check), disconnect on TLS failure. Open the upstream PR. | SPEC v0.2 + questions (§11) to the professor. `bots/common` + thermostat: disco, caps, Level-1 command. | Login with **TLS 1.3 and a verified cert**. Gajim runs the thermostat's ad-hoc command. |
+| **Thu 10 - Fri 11 Dec** | U5, U6, U7. `net/XmppLink`. MainForm: login, contact bar, caps/disco, UI badge. | Thermostat Level 2 (get-ui, events, pushes). P-01..P-14. RuiModel + RuiParser with all limits (fpcunit). Renderer core widgets + containers. | Thermostat passes P-01..P-14. Parser unit tests green. |
+| **Sat 12 - Sun 13 Dec** | RuiSession: events, patches, pushes, rev rules. `bots/evil`, C-01..C-20. | Level1Form. Poll bot (structural updates, table, chart). Image via BoB. `orient="auto"`. P-15..P-19. | **End-to-end demo:** pick the thermostat → UI appears → `+` changes the label → pushed "Saved at" appears. |
+| **Mon 14 Dec** | Authorization + offline cleanup. U8. Bug fixing. | Optional sets as time allows. Report. | All MUST tests green. Poll bot works. |
+| **Tue 15 Dec** | | | Report + demo video + README. **Submit.** |
 
 ---
 
@@ -190,7 +197,7 @@ docs/              00-getting-started, 01-plan, 02-spec (later: 03-report)
 
 | Tier | Contents |
 |---|---|
-| **MUST** (Dec 1) | U1-U7. Level 1 + Level 2 protocol. Core widgets: window, vbox, hbox (+auto), grid, group, tabs, scroll, label, separator, button, progress, image (`cid:`), link, edit, password, textarea, spin, slider, checkbox, switch, dropdown, radio, listbox, checklist. Revision rules, dirty fields, authorization. Thermostat + poll + evil bots. All P-xx and C-xx tests. |
+| **MUST** (Dec 15) | U1-U7. Level 1 + Level 2 protocol. Core widgets: window, vbox, hbox (+auto), grid, group, tabs, scroll, label, separator, button, progress, image (`cid:`), link, edit, password, textarea, spin, slider, checkbox, switch, dropdown, radio, listbox, checklist. Revision rules, dirty fields, authorization. Thermostat + poll + evil bots. All P-xx and C-xx tests. |
 | **SHOULD** | date/time/datetime, combo, jid/jidlist, `#table`, `#chart`, U8, XEP-0115 caps verification + cache |
 | **STRETCH** | `#media` (audio/video through an external player), `#remote-media`, `#upload` (XEP-0363), U9 SCRAM, U10 Stream Management, Windows TLS, phone layout testing on Maemo Leste/PinePhone |
 
@@ -210,9 +217,9 @@ The first smoke test is Gajim logging in as `alice` and running the thermostat's
 
 | Risk | Mitigation |
 |---|---|
-| TLS 1.3 fix in old Synapse takes longer | Timebox (section 4). Temporary 1.2 flag. Keep U2 going alongside. |
+| ~~TLS 1.3 fix in old Synapse takes longer~~ | Resolved on 8 Dec (U2). |
 | LCL layout quirks (`Align` order, autosize) | Use `ChildSizing` panels. Renderer test page with every widget. |
-| Two people, three weeks, big widget list | Tiers (section 8). Optional sets are advertised only when implemented. |
+| Two people, one week, big widget list | Tiers (section 8). Optional sets are advertised only when implemented. |
 | One teammate blocked on the other | Interfaces agreed on Day 2, stubs, XML fixtures on disk |
 | WSLg graphics problems | Fallback: Linux VM, or a teammate's native Linux |
 
@@ -223,5 +230,5 @@ The first smoke test is Gajim logging in as `alice` and running the thermostat's
 1. Is the namespace `urn:xmpuhi:remote-ui:0` (named after our project) OK?
 2. Do you want our uxmpp fixes as pull requests on `norayr/uxmpp`? Any preferences on commit style?
 3. Is the two-level design (XEP-0050 fallback + our live-UI extension) what you had in mind?
-4. Is Linux desktop enough for Dec 1, with phones as future work?
+4. Is Linux desktop enough for Dec 15, with phones as future work?
 5. Deliverables: spec, code, tests, report, demo video. Any required format or length?

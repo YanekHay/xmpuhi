@@ -27,12 +27,15 @@ Areas: `uxmpp`, `client`, `bots`, `tests`, `spec`, `docs`, `server`, `scripts`.
 uxmpp lives in [vendor/uxmpp](vendor/uxmpp) as a submodule, so it can be offered upstream.
 
 - Fix things **inside the submodule** on a branch of our fork. Use **one fix per commit**, in uxmpp's own style. Each commit message says how the bug was reproduced and how the fix was verified (PLAN §4).
-- Then commit the updated submodule pointer in this repo.
-- Until our fork exists, the submodule points at `norayr/uxmpp`. To switch it:
+- **Push the submodule branch to the fork first**, then commit the updated submodule pointer in this repo. Otherwise the pointer names a commit nobody else can fetch.
+- The submodule points at our fork, [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp) (HTTPS, so cloning needs no keys). Upstream is `norayr/uxmpp`; each finished branch becomes a pull request there.
+- One-time setup to push from the submodule (use your own SSH host alias):
   ```bash
-  git submodule set-url vendor/uxmpp git@github.com:<owner>/uxmpp.git
-  git submodule sync && git -C vendor/uxmpp fetch
+  cd vendor/uxmpp
+  git remote add fork git@github.com:YanekHay/uxmpp.git
+  git push -u fork <branch>
   ```
+- Current branch: `fix/openssl3-tls13-login` (U0, U1, U2, U4). Status of every item: [PLAN §4.1](docs/01-plan/PLAN.md#41-progress).
 
 ## Tests
 

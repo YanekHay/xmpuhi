@@ -19,8 +19,8 @@ sudo apt install -y git fpc lazarus libgtk2.0-dev prosody openssl python3-venv
 ```bash
 git clone --recurse-submodules git@github.com:YanekHay/xmpuhi.git
 cd xmpuhi
-# already cloned without it?
-git submodule update --init
+# already cloned without it, or cloned before the submodule moved to our fork?
+git submodule sync && git submodule update --init
 ```
 
 ## 3. Certificates (local CA, verification stays on)
@@ -67,10 +67,22 @@ pip install -e ".[dev]"
 pytest            # provider conformance tests (tests/provider)
 ```
 
-## 6. Lazarus client
+## 6. Check uxmpp: login spike
 
-Open `client/xmpuhi.lpi` in Lazarus, or build from the command line with `lazbuild client/xmpuhi.lpi`. The project file is created in week 1 (see PLAN §7).
+The first Pascal program to build. It logs in with uxmpp over TLS 1.3 and prints every stanza (passwords redacted):
 
-## 7. Smoke test without our client
+```bash
+cd tests/uxmpp
+lazbuild --ws=gtk2 login_spike.lpi     # gtk2: uxmpp still needs an LCL timer (until U6)
+./login_spike alice                    # last line: RESULT: PASS (exit code 0)
+```
+
+Exit codes and details: [PROGRESS.md §4](../03-progress/PROGRESS.md#4-regression-check-testsuxmpplogin_spike).
+
+## 7. Lazarus client
+
+Open `client/xmpuhi.lpi` in Lazarus, or build from the command line with `lazbuild client/xmpuhi.lpi`. The project file doesn't exist yet; it comes once U5/U6 are done (see PLAN §7).
+
+## 8. Smoke test without our client
 
 Log in to `alice@localhost` with **Gajim**, add `thermo@localhost` as a contact, and run its ad-hoc command. That checks the Level-1 path (SPEC §3) before our client exists.
