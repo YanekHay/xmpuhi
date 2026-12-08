@@ -62,7 +62,7 @@ Timebox for U1-U3: **3 working days.** If TLS 1.3 isn't fixed by then, temporari
 
 ### 4.1 Progress
 
-Fork: [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), branch `fix/openssl3-tls13-login`, one commit per fix, meant for an upstream pull request. Root causes and verification in detail: [PROGRESS.md §3](../03-progress/PROGRESS.md#3-uxmpp-fixes).
+Fork: [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), one commit per fix. U0, U1, U2 and U4 were **merged upstream** on 2026-12-08 as [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1) (merge commit `e43a94e`); the submodule is pinned there. Each next fix (U3, ...) gets its own branch and pull request. Root causes and verification in detail: [PROGRESS.md §3](../03-progress/PROGRESS.md#3-uxmpp-fixes).
 
 Regression check: `tests/uxmpp/login_spike` (headless login, prints the stanza trace; exit 0 = logged in). Build with `lazbuild --ws=gtk2 tests/uxmpp/login_spike.lpi`.
 
@@ -184,8 +184,8 @@ The original three-week timeline (9 Nov - 1 Dec) no longer applies: the deadline
 
 | Dates | A - Network | B - UI & protocol | Milestone (done when...) |
 |---|---|---|---|
-| **Tue 8 Dec** ✅ | WSL + Prosody + repo. Fork uxmpp. U0, U1, U2, U4. | Plan, SPEC draft 0.1. | uxmpp logs in over **TLS 1.3** ([PROGRESS.md](../03-progress/PROGRESS.md)). |
-| **Wed 9 Dec** (checkpoint) | U3 (verified cert, hostname check), disconnect on TLS failure. Open the upstream PR. | SPEC v0.2 + questions (§11) to the professor. `bots/common` + thermostat: disco, caps, Level-1 command. | Login with **TLS 1.3 and a verified cert**. Gajim runs the thermostat's ad-hoc command. |
+| **Tue 8 Dec** ✅ | WSL + Prosody + repo. Fork uxmpp. U0, U1, U2, U4, merged upstream (PR #1). | Plan, SPEC draft 0.1. | uxmpp logs in over **TLS 1.3** ([PROGRESS.md](../03-progress/PROGRESS.md)). |
+| **Wed 9 Dec** (checkpoint) | U3 (verified cert, hostname check), disconnect on TLS failure. Upstream PR for U3. | SPEC v0.2 + questions (§11) to the professor. `bots/common` + thermostat: disco, caps, Level-1 command. | Login with **TLS 1.3 and a verified cert**. Gajim runs the thermostat's ad-hoc command. |
 | **Thu 10 - Fri 11 Dec** | U5, U6, U7. `net/XmppLink`. MainForm: login, contact bar, caps/disco, UI badge. | Thermostat Level 2 (get-ui, events, pushes). P-01..P-14. RuiModel + RuiParser with all limits (fpcunit). Renderer core widgets + containers. | Thermostat passes P-01..P-14. Parser unit tests green. |
 | **Sat 12 - Sun 13 Dec** | RuiSession: events, patches, pushes, rev rules. `bots/evil`, C-01..C-20. | Level1Form. Poll bot (structural updates, table, chart). Image via BoB. `orient="auto"`. P-15..P-19. | **End-to-end demo:** pick the thermostat → UI appears → `+` changes the label → pushed "Saved at" appears. |
 | **Mon 14 Dec** | Authorization + offline cleanup. U8. Bug fixing. | Optional sets as time allows. Report. | All MUST tests green. Poll bot works. |

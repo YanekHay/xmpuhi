@@ -16,7 +16,7 @@ flowchart LR
 |---|---|
 | Plan and protocol spec | U3: certificate + hostname verification |
 | One-script dev environment (WSL2, Prosody with TLS 1.3, test accounts) | U5-U7: stanza framing, generic stanza API, correct XMPP entity |
-| **uxmpp builds with Lazarus 4.4 and logs in over TLS 1.3** (4 fixes, on a branch ready for an upstream PR) | Client, provider bots, conformance tests |
+| **uxmpp builds with Lazarus 4.4 and logs in over TLS 1.3** (4 fixes, merged upstream as [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) | Client, provider bots, conformance tests |
 
 Details, root causes and how to verify: [docs/03-progress/PROGRESS.md](docs/03-progress/PROGRESS.md).
 
@@ -36,7 +36,7 @@ Details, root causes and how to verify: [docs/03-progress/PROGRESS.md](docs/03-p
 | Path | Contents | Language |
 |---|---|---|
 | [client/](client/) | The desktop client | Free Pascal / Lazarus |
-| [vendor/uxmpp/](vendor/uxmpp/) | uxmpp as a git submodule: our fork [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), branch `fix/openssl3-tls13-login` | Free Pascal |
+| [vendor/uxmpp/](vendor/uxmpp/) | uxmpp as a git submodule: our fork [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), pinned to upstream `master` (`e43a94e`) | Free Pascal |
 | [bots/](bots/) | Reference providers + the malicious test provider | Python |
 | [tests/](tests/) | Conformance tests (P-xx provider, C-xx client) and the uxmpp login check | Python / Pascal |
 | [server/](server/) | Prosody development config | Lua |

@@ -35,7 +35,7 @@ uxmpp lives in [vendor/uxmpp](vendor/uxmpp) as a submodule, so it can be offered
   git remote add fork git@github.com:YanekHay/uxmpp.git
   git push -u fork <branch>
   ```
-- Current branch: `fix/openssl3-tls13-login` (U0, U1, U2, U4). Status of every item: [PLAN §4.1](docs/01-plan/PLAN.md#41-progress).
+- Merged so far: U0, U1, U2, U4 ([norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1), `e43a94e`). After a merge: sync the fork's `master`, delete the branch, and move the submodule to the merge commit. Status of every item: [PLAN §4.1](docs/01-plan/PLAN.md#41-progress).
 
 ## Tests
 
