@@ -15,7 +15,13 @@ program login_spike;
           the command line, so it stays out of shell history); connects to the
           JID's domain on port 5222 (uxmpp has no SRV lookup yet).
 
-  NOTE: until U3 is done uxmpp does NOT verify the server certificate.
+  The server certificate is always verified (system CA store) and must be
+  issued for the JID's domain. There is deliberately no switch to turn that off.
+
+  Test-only overrides (used by tls_verify_test.sh):
+    XMPUHI_CONNECT_HOST, XMPUHI_CONNECT_PORT   connect somewhere else than the
+                                               JID's domain / 5222
+    XMPUHI_CA_FILE                             extra trusted CA (PEM)
 }
 {$mode delphi}{$H+}
 
@@ -92,7 +98,7 @@ var
   Env: TStringList;
   Spike: TSpike;
   X: TXmpp;
-  Account, Host, Jid, Password: string;
+  Account, Host, Port, Jid, Password: string;
   TimeoutSec: Integer;
   Deadline: TDateTime;
 begin
@@ -110,6 +116,7 @@ begin
     // uxmpp connects to Host and also sends it as the stream "to", so the
     // server must be reachable at the JID's domain itself (no SRV lookup yet)
     Host := Copy(Jid, Pos('@', Jid) + 1, MaxInt);
+    Port := '5222';
     Password := GetEnvironmentVariable('XMPUHI_PASSWORD');
     if Password = '' then
     begin
@@ -124,6 +131,7 @@ begin
     Env := RepoEnv;
     Host := Env.Values['XMPUHI_HOST'];
     if Host = '' then Host := 'localhost';
+    Port := '5222';
     Jid := Account + '@' + Host;
     Password := Env.Values['XMPUHI_' + UpperCase(Account) + '_PASSWORD'];
     if Password = '' then
@@ -132,6 +140,12 @@ begin
       Halt(1);
     end;
   end;
+
+  // test-only overrides, see header
+  if GetEnvironmentVariable('XMPUHI_CONNECT_HOST') <> '' then
+    Host := GetEnvironmentVariable('XMPUHI_CONNECT_HOST');
+  if GetEnvironmentVariable('XMPUHI_CONNECT_PORT') <> '' then
+    Port := GetEnvironmentVariable('XMPUHI_CONNECT_PORT');
 
   Spike := TSpike.Create;
   // uxmpp creates an LCL TTimer: this fails ("No timers available") when built
@@ -147,7 +161,8 @@ begin
   end;
   try
     X.Host := Host;
-    X.Port := '5222';
+    X.Port := Port;
+    X.CertCAFile := GetEnvironmentVariable('XMPUHI_CA_FILE');
     X.JabberID := Jid;
     X.Password := Password;
     X.Resource := 'spike';
@@ -156,8 +171,9 @@ begin
     X.OnLogout := Spike.OnLogout;
     X.OnError := Spike.OnError;
 
-    Log(Format('connecting %s to %s:5222 (timeout %ds)', [X.JabberID, Host, TimeoutSec]));
-    Log('WARNING: server certificate is NOT verified yet (uxmpp U3 open)');
+    Log(Format('connecting %s to %s:%s (timeout %ds)', [X.JabberID, Host, Port, TimeoutSec]));
+    if X.CertCAFile <> '' then
+      Log('extra trusted CA: ' + X.CertCAFile);
     X.Login;
 
     Deadline := Now + TimeoutSec / SecsPerDay;
