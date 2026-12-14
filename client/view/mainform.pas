@@ -40,8 +40,9 @@ type
     // --event SRC:NAME --shot FILE (then quit)
     FAuto: TTimer;
     FTicks, FUiTick: Integer;
-    FOpenJid, FAutoEvent, FShot: string;
-    FEventSent: Boolean;
+    FOpenJid, FOpenNode, FAutoEvent, FShot: string;
+    FQuitAfter: Integer;
+    FEventSent, FOpened: Boolean;
     procedure AutoTick(Sender: TObject);
     procedure SaveShot(const FileName: string);
     procedure ConnectClick(Sender: TObject);
@@ -282,6 +283,8 @@ begin
   FOpenJid := LowerCase(Application.GetOptionValue('open'));
   FAutoEvent := Application.GetOptionValue('event');
   FShot := Application.GetOptionValue('shot');
+  FOpenNode := Application.GetOptionValue('node');
+  FQuitAfter := StrToIntDef(Application.GetOptionValue('quit-after'), 0) * 4;
   if Application.HasOption('account') then
   begin
     FJid.Text := Application.GetOptionValue('account') + '@' + EnvValue('XMPUHI_HOST', 'localhost');
@@ -308,6 +311,11 @@ end;
 procedure TMainForm.LinkLog(Sender: TObject; const AText: string);
 begin
   FLog.Lines.Add(FormatDateTime('hh:nn:ss ', Now) + AText);
+  if FAuto <> nil then
+  begin
+    WriteLn('LOG ', AText);     // scripted runs: tests read stdout
+    Flush(Output);
+  end;
 end;
 
 procedure TMainForm.Note(const Kind, AText: string);
@@ -340,8 +348,9 @@ begin
   if (FOpenJid <> '') and FLink.LoggedIn and (FSession = nil) then
   begin
     C := Contact(FOpenJid, False);
-    if (C <> nil) and (C.Probe = 2) and (C.Nodes.Count > 0) and (FWant = '') then
+    if (C <> nil) and (C.Probe = 2) and (C.Nodes.Count > 0) and not FOpened then
     begin
+      FOpened := True;                     // once: a rejected UI leaves no session
       FWant := C.Bare;
       OpenUI(C);
     end
@@ -361,6 +370,13 @@ begin
     SaveShot(FShot);
     FAuto.Enabled := False;
     Application.Terminate;
+  end;
+  if (FQuitAfter > 0) and (FTicks >= FQuitAfter) then
+  begin
+    if FShot <> '' then SaveShot(FShot);
+    LinkLog(Self, 'quit');
+    Application.Terminate;
+    Exit;
   end;
   if FTicks > 240 then
   begin
@@ -598,6 +614,7 @@ begin
   case C.Probe of
     2: begin
          if C.Nodes.Count > 0 then Node := C.Nodes[0] else Node := '';
+         if FOpenNode <> '' then Node := FOpenNode;
          FLink.SendDirectedPresence(C.Full);
          RequestUI(C.Full, Node);
        end;
@@ -750,7 +767,9 @@ begin
           Note('warn', 'revision gap: fetching the UI again');
           RequestUI(FSession.Provider, FSession.Node);
         end;
-      raIgnore: ;
+      raIgnore:
+        LinkLog(Self, 'ignored patch rev ' + IntToStr(P.Rev) + ' (current '
+          + IntToStr(FSession.Doc.Rev) + ')');
     end;
   finally
     ChangedKeys.Free;
