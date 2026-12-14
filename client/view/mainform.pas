@@ -1,0 +1,895 @@
+{ Main window: login, contacts (roster only, SPEC 9.2) with a badge for
+  remote-UI providers, and the open UI. Built in code, no .lfm. }
+unit mainform;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Graphics, Dialogs,
+  base64, DOM, xmltag, xmpplink, ruimodel, ruiparser, ruisession, ruiimage, ruirenderer;
+
+type
+  TContact = class
+    Bare, Sub, Full: string;     // Full: last available resource
+    Probe: Integer;              // 0 unknown, 1 asking, 2 provider, 3 commands only, 4 none
+    Nodes: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  TMainForm = class(TForm)
+  private
+    FLink: TXmppLink;
+    FJid, FPass: TEdit;
+    FConnect, FCloseUI: TButton;
+    FList: TListBox;
+    FHeader: TLabel;
+    FHost: TScrollBox;
+    FStatus: TStatusBar;
+    FLog: TMemo;
+    FContacts: TStringList;      // bare -> TContact
+    FSession: TRuiSession;
+    FRenderer: TRuiRenderer;
+    FWant: string;               // bare JID the user wants to open
+    FImages: TStringList;        // cid -> TPicture (owned)
+    FImgWait: TStringList;       // widget key -> cid
+    FCAFile: string;
+    // demo / test automation (command line): --account NAME --open JID
+    // --event SRC:NAME --shot FILE (then quit)
+    FAuto: TTimer;
+    FTicks, FUiTick: Integer;
+    FOpenJid, FAutoEvent, FShot: string;
+    FEventSent: Boolean;
+    procedure AutoTick(Sender: TObject);
+    procedure SaveShot(const FileName: string);
+    procedure ConnectClick(Sender: TObject);
+    procedure CloseUIClick(Sender: TObject);
+    procedure ListClick(Sender: TObject);
+    procedure ListDraw(Control: TWinControl; Index: Integer; ARect: TRect; State: TOwnerDrawState);
+    procedure LinkLogin(Sender: TObject);
+    procedure LinkLogout(Sender: TObject);
+    procedure LinkError(Sender: TObject; const AText: string);
+    procedure LinkLog(Sender: TObject; const AText: string);
+    procedure LinkRoster(Sender: TObject; const JID, Info: string);
+    procedure LinkPresence(Sender: TObject; const JID, Info: string);
+    procedure LinkPush(Sender: TObject; const From: string; Payload: TXMLTag);
+    procedure DiscoInfoReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure DiscoItemsReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure GetUIReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure EventReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure BobReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure CloseReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure RendererEvent(Sender: TObject; const Source, AName, Value: string; Merge: Boolean);
+    procedure RendererImage(Sender: TObject; const Key, Src: string);
+    function KeyFocused(const Key: string): Boolean;
+    function Contact(const Bare: string; AddIfNew: Boolean): TContact;
+    procedure Probe(C: TContact);
+    procedure OpenUI(C: TContact);
+    procedure RequestUI(const Full, Node: string);
+    procedure ShowUI(Doc: TRuiDoc; const From: string);
+    procedure ApplyPatchTag(Payload: TXMLTag);
+    procedure SendNextEvent;
+    procedure EndSession(const Why: string);
+    procedure Note(const Kind, AText: string);
+    procedure RefreshList;
+    procedure LoadImage(const Key, Cid: string);
+  public
+    constructor Create(TheOwner: TComponent); override;
+    destructor Destroy; override;
+  end;
+
+var
+  Main: TMainForm;
+
+implementation
+
+const
+  BOB_NS = 'urn:xmpp:bob';
+  DISCO_INFO = 'http://jabber.org/protocol/disco#info';
+  DISCO_ITEMS = 'http://jabber.org/protocol/disco#items';
+  COMMANDS_NS = 'http://jabber.org/protocol/commands';
+
+{ helpers }
+
+function EnvValue(const Key, Def: string): string;
+var
+  L: TStringList;
+  Fn: string;
+begin
+  Result := GetEnvironmentVariable(Key);
+  if Result <> '' then Exit;
+  // the repo's .env (git-ignored, made by scripts/setup-wsl.sh): local test accounts only
+  Fn := ExtractFilePath(ExpandFileName(ParamStr(0))) + '../.env';
+  Result := Def;
+  if not FileExists(Fn) then Exit;
+  L := TStringList.Create;
+  try
+    L.LoadFromFile(Fn);
+    if L.IndexOfName(Key) >= 0 then Result := Trim(L.Values[Key]);
+  finally
+    L.Free;
+  end;
+end;
+
+function RuiFeatures: TRuiFeatures;
+begin
+  Result := [];                  // no optional widget sets advertised yet
+end;
+
+function ParseTag(Payload: TXMLTag; out D: TXMLDocument): TDOMElement;
+var
+  S: string;
+begin
+  S := Payload.XML;
+  if Length(S) > MAX_UI_BYTES then raise ERuiReject.Create('payload larger than 64 KiB');
+  D := LoadXML(S);
+  Result := D.DocumentElement;
+end;
+
+function ErrorText(Payload: TXMLTag; out App: string): string;
+var
+  I: Integer;
+  C: TXMLTag;
+begin
+  Result := '';
+  App := '';
+  if Payload = nil then Exit('no reply');
+  for I := 0 to Payload.ChildTags.Count - 1 do
+  begin
+    C := Payload.ChildTags[I];
+    if TagNS(C) = STANZAS_NS then
+    begin
+      if C.Name <> 'text' then Result := C.Name;
+    end
+    else if TagNS(C) = RUI_NS then
+    begin
+      App := C.Name;
+      if C.GetAttribute('var') <> '' then
+        App := App + ' ' + C.GetAttribute('var') + ': ' + C.GetAttribute('reason');
+    end;
+  end;
+end;
+
+{ TContact }
+
+constructor TContact.Create;
+begin
+  Nodes := TStringList.Create;
+end;
+
+destructor TContact.Destroy;
+begin
+  Nodes.Free;
+  inherited;
+end;
+
+{ TMainForm }
+
+constructor TMainForm.Create(TheOwner: TComponent);
+var
+  TopBar, LeftBar: TPanel;
+  L: TLabel;
+  Split: TSplitter;
+begin
+  inherited CreateNew(TheOwner);
+  Caption := 'xmpuhi';
+  Width := 900;
+  Height := 640;
+  Position := poScreenCenter;
+  FContacts := TStringList.Create;
+  FContacts.Sorted := True;
+  FContacts.OwnsObjects := True;
+  FImages := TStringList.Create;
+  FImages.OwnsObjects := True;
+  FImgWait := TStringList.Create;
+  FCAFile := GetEnvironmentVariable('XMPUHI_CA_FILE');
+
+  TopBar := TPanel.Create(Self);
+  TopBar.Parent := Self;
+  TopBar.Align := alTop;
+  TopBar.Height := 40;
+  TopBar.BevelOuter := bvNone;
+  TopBar.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
+  TopBar.ChildSizing.ControlsPerLine := 5;
+  TopBar.ChildSizing.LeftRightSpacing := 8;
+  TopBar.ChildSizing.TopBottomSpacing := 6;
+  TopBar.ChildSizing.HorizontalSpacing := 6;
+  L := TLabel.Create(Self);
+  L.Parent := TopBar;
+  L.Caption := 'JID';
+  FJid := TEdit.Create(Self);
+  FJid.Parent := TopBar;
+  FJid.Width := 220;
+  FJid.Text := GetEnvironmentVariable('XMPUHI_JID');
+  if FJid.Text = '' then FJid.Text := 'alice@localhost';
+  FPass := TEdit.Create(Self);
+  FPass.Parent := TopBar;
+  FPass.Width := 160;
+  FPass.PasswordChar := '*';
+  FPass.TextHint := 'password';
+  FConnect := TButton.Create(Self);
+  FConnect.Parent := TopBar;
+  FConnect.Caption := 'Connect';
+  FConnect.OnClick := @ConnectClick;
+  FCloseUI := TButton.Create(Self);
+  FCloseUI.Parent := TopBar;
+  FCloseUI.Caption := 'Close UI';
+  FCloseUI.Enabled := False;
+  FCloseUI.OnClick := @CloseUIClick;
+
+  FStatus := TStatusBar.Create(Self);
+  FStatus.Parent := Self;
+  FStatus.SimplePanel := True;
+
+  FLog := TMemo.Create(Self);
+  FLog.Parent := Self;
+  FLog.Align := alBottom;
+  FLog.Height := 110;
+  FLog.ReadOnly := True;
+  FLog.ScrollBars := ssAutoVertical;
+  FLog.Font.Name := 'Monospace';
+  FLog.Font.Size := 8;
+
+  LeftBar := TPanel.Create(Self);
+  LeftBar.Parent := Self;
+  LeftBar.Align := alLeft;
+  LeftBar.Width := 240;
+  LeftBar.BevelOuter := bvNone;
+  L := TLabel.Create(Self);
+  L.Parent := LeftBar;
+  L.Align := alTop;
+  L.Caption := ' Contacts';
+  L.Font.Style := [fsBold];
+  FList := TListBox.Create(Self);
+  FList.Parent := LeftBar;
+  FList.Align := alClient;
+  FList.Style := lbOwnerDrawFixed;
+  FList.ItemHeight := 28;
+  FList.OnDrawItem := @ListDraw;
+  FList.OnClick := @ListClick;
+
+  Split := TSplitter.Create(Self);
+  Split.Parent := Self;
+  Split.Align := alLeft;
+  Split.Left := LeftBar.Width + 1;
+
+  FHeader := TLabel.Create(Self);
+  FHeader.Parent := Self;
+  FHeader.Align := alTop;
+  FHeader.ShowAccelChar := False;
+  FHeader.Caption := '  Pick a contact with a UI badge';
+  FHeader.Top := TopBar.Height + 1;
+
+  FHost := TScrollBox.Create(Self);
+  FHost.Parent := Self;
+  FHost.Align := alClient;
+  FHost.HorzScrollBar.Visible := False;
+  FRenderer := TRuiRenderer.Create(FHost);
+  FRenderer.OnEvent := @RendererEvent;
+  FRenderer.OnImage := @RendererImage;
+
+  FLink := TXmppLink.Create;
+  FLink.OnLogin := @LinkLogin;
+  FLink.OnLogout := @LinkLogout;
+  FLink.OnError := @LinkError;
+  FLink.OnLog := @LinkLog;
+  FLink.OnRoster := @LinkRoster;
+  FLink.OnPresence := @LinkPresence;
+  FLink.OnPush := @LinkPush;
+
+  FOpenJid := LowerCase(Application.GetOptionValue('open'));
+  FAutoEvent := Application.GetOptionValue('event');
+  FShot := Application.GetOptionValue('shot');
+  if Application.HasOption('account') then
+  begin
+    FJid.Text := Application.GetOptionValue('account') + '@' + EnvValue('XMPUHI_HOST', 'localhost');
+    FPass.Text := EnvValue('XMPUHI_' + UpperCase(Application.GetOptionValue('account')) + '_PASSWORD', '');
+  end;
+  FUiTick := -1;
+  FAuto := TTimer.Create(Self);
+  FAuto.Interval := 250;
+  FAuto.OnTimer := @AutoTick;
+  FAuto.Enabled := Application.HasOption('account');
+end;
+
+destructor TMainForm.Destroy;
+begin
+  FRenderer.Free;
+  FSession.Free;
+  FLink.Free;
+  FContacts.Free;
+  FImages.Free;
+  FImgWait.Free;
+  inherited;
+end;
+
+procedure TMainForm.LinkLog(Sender: TObject; const AText: string);
+begin
+  FLog.Lines.Add(FormatDateTime('hh:nn:ss ', Now) + AText);
+end;
+
+procedure TMainForm.Note(const Kind, AText: string);
+begin
+  FStatus.SimpleText := '[' + Kind + '] ' + AText;
+  LinkLog(Self, Kind + ': ' + AText);
+end;
+
+procedure TMainForm.ConnectClick(Sender: TObject);
+begin
+  if FLink.LoggedIn then
+  begin
+    EndSession('');
+    FLink.Disconnect;
+    Exit;
+  end;
+  FContacts.Clear;
+  RefreshList;
+  FConnect.Enabled := False;
+  FLink.Connect(Trim(FJid.Text), FPass.Text, FCAFile);
+end;
+
+procedure TMainForm.AutoTick(Sender: TObject);
+var
+  C: TContact;
+  P: Integer;
+begin
+  Inc(FTicks);
+  if FTicks = 1 then ConnectClick(Self);
+  if (FOpenJid <> '') and FLink.LoggedIn and (FSession = nil) then
+  begin
+    C := Contact(FOpenJid, False);
+    if (C <> nil) and (C.Probe = 2) and (C.Nodes.Count > 0) and (FWant = '') then
+    begin
+      FWant := C.Bare;
+      OpenUI(C);
+    end
+    else if (C <> nil) and (C.Full = '') and (FTicks mod 20 = 0) then
+      FLink.SendDirectedPresence(C.Bare);
+  end;
+  if (FSession <> nil) and (FUiTick < 0) then FUiTick := FTicks;
+  P := Pos(':', FAutoEvent);
+  if (FSession <> nil) and (FAutoEvent <> '') and not FEventSent and (FTicks - FUiTick >= 8) then
+  begin
+    FEventSent := True;
+    Note('info', 'scripted event ' + FAutoEvent);
+    RendererEvent(Self, Copy(FAutoEvent, 1, P - 1), Copy(FAutoEvent, P + 1, MaxInt), '', False);
+  end;
+  if (FShot <> '') and (FSession <> nil) and (FTicks - FUiTick >= 20) then
+  begin
+    SaveShot(FShot);
+    FAuto.Enabled := False;
+    Application.Terminate;
+  end;
+  if FTicks > 240 then
+  begin
+    Note('error', 'automation timed out');
+    if FShot <> '' then SaveShot(FShot);
+    Application.Terminate;
+  end;
+end;
+
+procedure TMainForm.SaveShot(const FileName: string);
+var
+  Bmp: TBitmap;
+  Png: TPortableNetworkGraphic;
+begin
+  Bmp := GetFormImage;
+  Png := TPortableNetworkGraphic.Create;
+  try
+    Png.Assign(Bmp);
+    Png.SaveToFile(FileName);
+    LinkLog(Self, 'screenshot ' + FileName);
+  finally
+    Png.Free;
+    Bmp.Free;
+  end;
+end;
+
+procedure TMainForm.LinkLogin(Sender: TObject);
+begin
+  FConnect.Enabled := True;
+  FConnect.Caption := 'Disconnect';
+  Note('info', 'logged in as ' + FLink.OwnJID + ' (TLS, certificate verified)');
+end;
+
+procedure TMainForm.LinkLogout(Sender: TObject);
+begin
+  FConnect.Enabled := True;
+  FConnect.Caption := 'Connect';
+  EndSession('');
+  FContacts.Clear;
+  RefreshList;
+  Note('info', 'disconnected');
+end;
+
+procedure TMainForm.LinkError(Sender: TObject; const AText: string);
+begin
+  FConnect.Enabled := True;
+  Note('error', AText);
+end;
+
+function TMainForm.Contact(const Bare: string; AddIfNew: Boolean): TContact;
+var
+  I: Integer;
+begin
+  I := FContacts.IndexOf(LowerCase(Bare));
+  if I >= 0 then Exit(TContact(FContacts.Objects[I]));
+  Result := nil;
+  if not AddIfNew then Exit;
+  Result := TContact.Create;
+  Result.Bare := LowerCase(Bare);
+  FContacts.AddObject(Result.Bare, Result);
+end;
+
+procedure TMainForm.LinkRoster(Sender: TObject; const JID, Info: string);
+var
+  C: TContact;
+begin
+  if Info = 'remove' then
+  begin
+    if FContacts.IndexOf(LowerCase(JID)) >= 0 then
+      FContacts.Delete(FContacts.IndexOf(LowerCase(JID)));
+  end
+  else
+  begin
+    C := Contact(JID, True);
+    C.Sub := Info;
+  end;
+  RefreshList;
+end;
+
+procedure TMainForm.LinkPresence(Sender: TObject; const JID, Info: string);
+var
+  C: TContact;
+begin
+  C := Contact(BareJID(JID), False);
+  if C = nil then Exit;                       // not in the roster: ignored (SPEC 9.2)
+  if Pos('/', JID) = 0 then Exit;
+  if Info = 'available' then
+  begin
+    if C.Full <> JID then
+    begin
+      C.Full := JID;
+      C.Probe := 0;
+    end;
+    if C.Probe = 0 then Probe(C);
+  end
+  else if (Info = 'unavailable') and (C.Full = JID) then
+  begin
+    C.Full := '';
+    C.Probe := 0;
+    if (FSession <> nil) and SameJID(FSession.Provider, JID) then
+      EndSession('provider went offline');
+  end;
+  RefreshList;
+end;
+
+procedure TMainForm.Probe(C: TContact);
+begin
+  C.Probe := 1;
+  FLink.SendIQ(C.Full, 'get', '<query xmlns="' + DISCO_INFO + '"/>', @DiscoInfoReply, C);
+end;
+
+procedure TMainForm.DiscoInfoReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  C: TContact;
+  I: Integer;
+  HasUI, HasCmd: Boolean;
+  F: TXMLTag;
+begin
+  C := TContact(Ctx);
+  if FContacts.IndexOfObject(C) < 0 then Exit;
+  HasUI := False;
+  HasCmd := False;
+  if (IqType = 'result') and (Payload <> nil) then
+    for I := 0 to Payload.ChildTags.Count - 1 do
+    begin
+      F := Payload.ChildTags[I];
+      if F.Name = 'feature' then
+      begin
+        if F.GetAttribute('var') = RUI_NS then HasUI := True;
+        if F.GetAttribute('var') = COMMANDS_NS then HasCmd := True;
+      end;
+    end;
+  if HasUI then
+  begin
+    C.Probe := 2;
+    FLink.SendIQ(C.Full, 'get', '<query xmlns="' + DISCO_ITEMS + '" node="' + RUI_NS + '"/>',
+      @DiscoItemsReply, C);
+  end
+  else if HasCmd then C.Probe := 3
+  else C.Probe := 4;
+  RefreshList;
+  if (FWant = C.Bare) and (C.Probe >= 3) then OpenUI(C);
+end;
+
+procedure TMainForm.DiscoItemsReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  C: TContact;
+  I: Integer;
+begin
+  C := TContact(Ctx);
+  if FContacts.IndexOfObject(C) < 0 then Exit;
+  C.Nodes.Clear;
+  if (IqType = 'result') and (Payload <> nil) then
+    for I := 0 to Payload.ChildTags.Count - 1 do
+      if Payload.ChildTags[I].GetAttribute('node') <> '' then
+        C.Nodes.Add(Payload.ChildTags[I].GetAttribute('node'));
+  RefreshList;
+  if FWant = C.Bare then OpenUI(C);
+end;
+
+procedure TMainForm.RefreshList;
+var
+  Sel: string;
+  I: Integer;
+begin
+  Sel := '';
+  if FList.ItemIndex >= 0 then Sel := FList.Items[FList.ItemIndex];
+  FList.Items.BeginUpdate;
+  try
+    FList.Items.Clear;
+    for I := 0 to FContacts.Count - 1 do
+      FList.Items.AddObject(FContacts[I], FContacts.Objects[I]);
+  finally
+    FList.Items.EndUpdate;
+  end;
+  FList.ItemIndex := FList.Items.IndexOf(Sel);
+end;
+
+procedure TMainForm.ListDraw(Control: TWinControl; Index: Integer; ARect: TRect;
+  State: TOwnerDrawState);
+var
+  C: TContact;
+  Cv: TCanvas;
+  Badge: string;
+  R: TRect;
+begin
+  Cv := FList.Canvas;
+  C := TContact(FList.Items.Objects[Index]);
+  Cv.FillRect(ARect);
+  if C.Full <> '' then Cv.Font.Color := clDefault else Cv.Font.Color := clGray;
+  Cv.TextOut(ARect.Left + 8, ARect.Top + 6, C.Bare);
+  case C.Probe of
+    1: Badge := '...';
+    2: Badge := 'UI';
+    3: Badge := 'cmd';
+  else
+    Badge := '';
+  end;
+  if Badge <> '' then
+  begin
+    R := Rect(ARect.Right - 44, ARect.Top + 4, ARect.Right - 6, ARect.Bottom - 4);
+    if C.Probe = 2 then Cv.Brush.Color := $00C08040 else Cv.Brush.Color := clSilver;
+    Cv.FillRect(R);
+    Cv.Font.Color := clWhite;
+    Cv.TextOut(R.Left + 6, R.Top + 2, Badge);
+    Cv.Brush.Color := clWindow;
+  end;
+end;
+
+procedure TMainForm.ListClick(Sender: TObject);
+var
+  C: TContact;
+begin
+  if FList.ItemIndex < 0 then Exit;
+  C := TContact(FList.Items.Objects[FList.ItemIndex]);
+  FWant := C.Bare;
+  if C.Full = '' then
+  begin
+    // SPEC 7.1: directed presence; the provider answers with its full JID
+    Note('info', 'asking ' + C.Bare + ' for its presence...');
+    FLink.SendDirectedPresence(C.Bare);
+    Exit;
+  end;
+  if C.Probe = 0 then Probe(C)
+  else if C.Probe >= 2 then OpenUI(C);
+end;
+
+procedure TMainForm.OpenUI(C: TContact);
+var
+  Node: string;
+begin
+  FWant := '';
+  case C.Probe of
+    2: begin
+         if C.Nodes.Count > 0 then Node := C.Nodes[0] else Node := '';
+         FLink.SendDirectedPresence(C.Full);
+         RequestUI(C.Full, Node);
+       end;
+    3: Note('warn', C.Bare + ' offers ad-hoc commands only (Level 1)');
+    4: Note('info', C.Bare + ' offers no remote UI');
+  end;
+end;
+
+procedure TMainForm.RequestUI(const Full, Node: string);
+var
+  N: string;
+begin
+  N := '';
+  if Node <> '' then N := ' node="' + XmlEscape(Node) + '"';
+  Note('info', 'opening ' + Node + ' on ' + Full);
+  FLink.SendIQ(Full, 'get', '<get-ui xmlns="' + RUI_NS + '"' + N + '/>', @GetUIReply);
+end;
+
+procedure TMainForm.GetUIReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  D: TXMLDocument;
+  E: TDOMElement;
+  Doc: TRuiDoc;
+  App: string;
+begin
+  if IqType <> 'result' then
+  begin
+    Note('error', 'get-ui: ' + ErrorText(Payload, App) + ' ' + App);
+    Exit;
+  end;
+  if (Payload = nil) or (Payload.Name <> 'ui') then
+  begin
+    Note('error', 'get-ui: no <ui> in the reply');
+    Exit;
+  end;
+  try
+    E := ParseTag(Payload, D);
+    try
+      Doc := ParseUIElement(E, RuiFeatures, Length(Payload.XML));
+    finally
+      D.Free;
+    end;
+  except
+    on X: ERuiReject do
+    begin
+      Note('error', 'UI rejected: ' + X.Message);   // never partly rendered
+      Exit;
+    end;
+  end;
+  ShowUI(Doc, From);
+end;
+
+procedure TMainForm.ShowUI(Doc: TRuiDoc; const From: string);
+begin
+  FRenderer.Clear;
+  FreeAndNil(FSession);
+  FImgWait.Clear;
+  FSession := TRuiSession.Create(From, Doc);
+  FSession.OnFocused := @KeyFocused;
+  FHeader.Caption := '  ' + Doc.Title + '   (' + From + ', session ' + Doc.Session + ')';
+  FRenderer.Build(FSession);
+  FCloseUI.Enabled := True;
+  Note('info', 'UI "' + Doc.Node + '" open, rev ' + IntToStr(Doc.Rev));
+end;
+
+function TMainForm.KeyFocused(const Key: string): Boolean;
+begin
+  Result := FRenderer.IsFocused(Key);
+end;
+
+procedure TMainForm.RendererEvent(Sender: TObject; const Source, AName, Value: string;
+  Merge: Boolean);
+begin
+  if FSession = nil then Exit;
+  if FSession.Queue(Source, AName, Value, Merge) then SendNextEvent;
+end;
+
+procedure TMainForm.SendNextEvent;
+var
+  X: string;
+begin
+  if FSession = nil then Exit;
+  X := FSession.NextEventXML;
+  if X <> '' then
+    FLink.SendIQ(FSession.Provider, 'set', X, @EventReply, FSession, 30);
+end;
+
+procedure TMainForm.EventReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  Cond, App: string;
+begin
+  if (FSession = nil) or (Ctx <> FSession) then Exit;
+  FSession.EventDone;
+  if IqType = 'result' then
+  begin
+    if (Payload <> nil) and (Payload.Name = 'patch') then ApplyPatchTag(Payload);
+  end
+  else if IqType = 'timeout' then
+    Note('warn', 'no reply to the event within 30 s')
+  else
+  begin
+    Cond := ErrorText(Payload, App);
+    if (Pos('stale-ui', App) = 1) or (Pos('unknown-session', App) = 1) then
+    begin
+      Note('warn', App + ': fetching the UI again');
+      RequestUI(FSession.Provider, FSession.Node);
+      Exit;
+    end;
+    if Cond = 'resource-constraint' then Note('warn', 'provider is busy: slowing down')
+    else Note('error', 'event refused: ' + Cond + ' ' + App);
+  end;
+  SendNextEvent;
+end;
+
+procedure TMainForm.ApplyPatchTag(Payload: TXMLTag);
+var
+  D: TXMLDocument;
+  E: TDOMElement;
+  P: TRuiPatch;
+  ChangedKeys: TStringList;
+  I: Integer;
+begin
+  try
+    E := ParseTag(Payload, D);
+    try
+      P := ParsePatchElement(E, FSession.Doc);
+    finally
+      D.Free;
+    end;
+  except
+    on X: ERuiReject do
+    begin
+      Note('error', 'patch rejected: ' + X.Message);
+      Exit;
+    end;
+  end;
+  ChangedKeys := TStringList.Create;
+  try
+    case FSession.ApplyPatch(P, ChangedKeys) of
+      raApply:
+        begin
+          FRenderer.Refresh(ChangedKeys);
+          for I := 0 to FSession.Notes.Count - 1 do
+            Note(FSession.Notes.Names[I], FSession.Notes.ValueFromIndex[I]);
+        end;
+      raRefetch:
+        begin
+          Note('warn', 'revision gap: fetching the UI again');
+          RequestUI(FSession.Provider, FSession.Node);
+        end;
+      raIgnore: ;
+    end;
+  finally
+    ChangedKeys.Free;
+    P.Free;
+  end;
+end;
+
+procedure TMainForm.LinkPush(Sender: TObject; const From: string; Payload: TXMLTag);
+var
+  D: TXMLDocument;
+  E: TDOMElement;
+  Doc: TRuiDoc;
+begin
+  // SPEC 9.2: only from the session's provider, for the open session
+  if (FSession = nil) or not SameJID(From, FSession.Provider)
+     or (Payload.GetAttribute('session') <> FSession.Doc.Session) then
+  begin
+    LinkLog(Self, 'dropped push from ' + From);
+    Exit;
+  end;
+  if Payload.Name = 'patch' then
+    ApplyPatchTag(Payload)
+  else if Payload.Name = 'closed' then
+    EndSession('closed by provider: ' + Payload.GetAttribute('reason'))
+  else if Payload.Name = 'ui' then
+  begin
+    try
+      E := ParseTag(Payload, D);
+      try
+        Doc := ParseUIElement(E, RuiFeatures, Length(Payload.XML));
+      finally
+        D.Free;
+      end;
+    except
+      on X: ERuiReject do
+      begin
+        Note('error', 'UI rejected: ' + X.Message);
+        Exit;
+      end;
+    end;
+    case FSession.CheckRev(Doc.Rev) of
+      raApply: ShowUI(Doc, From);
+      raRefetch:
+        begin
+          Doc.Free;
+          RequestUI(FSession.Provider, FSession.Node);
+        end;
+    else
+      Doc.Free;
+    end;
+  end;
+end;
+
+procedure TMainForm.RendererImage(Sender: TObject; const Key, Src: string);
+var
+  I: Integer;
+begin
+  if Pos('cid:', Src) <> 1 then Exit;          // https: needs #remote-media + consent
+  I := FImages.IndexOf(Src);
+  if I >= 0 then
+  begin
+    FRenderer.SetImage(Key, TPicture(FImages.Objects[I]));
+    Exit;
+  end;
+  LoadImage(Key, Copy(Src, 5, MaxInt));
+end;
+
+procedure TMainForm.LoadImage(const Key, Cid: string);
+begin
+  if FSession = nil then Exit;
+  FImgWait.Values[Key] := Cid;
+  FLink.SendIQ(FSession.Provider, 'get', '<data xmlns="' + BOB_NS + '" cid="'
+    + XmlEscape(Cid) + '"/>', @BobReply, nil, 15);
+end;
+
+procedure TMainForm.BobReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  Cid, Raw, Why: string;
+  Bytes: RawByteString;
+  W, H, I: Integer;
+  St: TStringStream;
+  Pic: TPicture;
+begin
+  if (IqType <> 'result') or (Payload = nil) or (Payload.Name <> 'data') then Exit;
+  Cid := Payload.GetAttribute('cid');
+  Raw := Payload.Data;
+  if Length(Raw) > (MAX_IMAGE_BYTES * 4) div 3 + 8 then
+  begin
+    Note('error', 'image rejected: larger than 256 KiB');
+    Exit;
+  end;
+  Bytes := DecodeStringBase64(StringReplace(StringReplace(Raw, #10, '', [rfReplaceAll]),
+    #13, '', [rfReplaceAll]));
+  if CheckImage(Bytes, W, H, Why) = ikNone then
+  begin
+    Note('error', 'image rejected: ' + Why);  // checked before decoding
+    Exit;
+  end;
+  St := TStringStream.Create(Bytes);
+  Pic := TPicture.Create;
+  try
+    Pic.LoadFromStream(St);
+  except
+    on E: Exception do
+    begin
+      Pic.Free;
+      St.Free;
+      Note('error', 'image rejected: ' + E.Message);
+      Exit;
+    end;
+  end;
+  St.Free;
+  FImages.AddObject('cid:' + Cid, Pic);
+  for I := 0 to FImgWait.Count - 1 do
+    if FImgWait.ValueFromIndex[I] = Cid then
+      FRenderer.SetImage(FImgWait.Names[I], Pic);
+end;
+
+procedure TMainForm.CloseUIClick(Sender: TObject);
+begin
+  EndSession('');
+end;
+
+procedure TMainForm.CloseReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+begin
+end;
+
+procedure TMainForm.EndSession(const Why: string);
+begin
+  if FSession = nil then Exit;
+  if (Why = '') and FLink.LoggedIn then
+    FLink.SendIQ(FSession.Provider, 'set', FSession.CloseXML, @CloseReply);
+  FRenderer.Clear;
+  FreeAndNil(FSession);
+  FCloseUI.Enabled := False;
+  FHeader.Caption := '  Pick a contact with a UI badge';
+  if Why <> '' then Note('info', Why);
+end;
+
+end.
