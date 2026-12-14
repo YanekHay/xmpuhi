@@ -14,9 +14,10 @@ flowchart LR
 
 | Done | Next |
 |---|---|
-| Plan and protocol spec | U3: certificate + hostname verification |
-| One-script dev environment (WSL2, Prosody with TLS 1.3, test accounts) | U5-U7: stanza framing, generic stanza API, correct XMPP entity |
-| **uxmpp builds with Lazarus 4.4 and logs in over TLS 1.3** (4 fixes, merged upstream as [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) | Client, provider bots, conformance tests |
+| Plan and protocol spec | Thermostat bot (Level 1 + Level 2) |
+| One-script dev environment (WSL2, Prosody with TLS 1.3, test accounts) | Client: login, contacts, UI renderer, session |
+| **uxmpp builds with Lazarus 4.4 and logs in over TLS 1.3** (4 fixes, merged upstream as [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) | Poll and evil bots, conformance tests |
+| **uxmpp verifies the server certificate and hostname** (U3), drops the connection when TLS fails, and logs in to a public server (2 more read fixes); branch `fix/tls-verify`, offered upstream | U5-U7: stanza framing, generic stanza API, correct XMPP entity |
 
 Details, root causes and how to verify: [docs/03-progress/PROGRESS.md](docs/03-progress/PROGRESS.md).
 

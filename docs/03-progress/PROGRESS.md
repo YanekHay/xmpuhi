@@ -14,7 +14,7 @@ What has been built and verified so far, how to check it yourself, and what's ne
 | Repository structure | Done: client / bots / tests / server / scripts / vendor skeleton, contribution rules, editor and line-ending settings |
 | Development environment | Done and verified: one script sets up WSL2 Ubuntu with FPC, Lazarus, Prosody (TLS 1.3, local CA), five test accounts and a Python venv |
 | uxmpp: build, TLS, login | **Done and merged upstream.** uxmpp builds with Lazarus 4.4 and logs in over **TLS 1.3** (U0, U1, U2, U4; [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) |
-| uxmpp: certificate verification (U3) | Open: the connection is encrypted but the server certificate is not yet checked |
+| uxmpp: certificate verification (U3) | **Done** (branch `fix/tls-verify`, offered upstream): certificate chain and hostname checked against the JID's domain, SNI sent, connection dropped on TLS failure. Logs in to nil.am with verification on |
 | uxmpp: framing, stanza API, correct entity (U5-U7) | Open: next |
 | Client (`client/`) | Not started: needs U5/U6 |
 | Bots (`bots/`) | Not started |
@@ -104,15 +104,60 @@ Rebuilt from the committed code and run on 2026-12-08:
 | `thermo` | `<success/>` | `thermo@localhost/spike` | PASS |
 | `alice`, client forced to TLS 1.2 | `<success/>` | `alice@localhost/spike` | PASS |
 
-**Real public server:** the same build also logged in to **nil.am** (a public Prosody server, Let's Encrypt certificate) with a team member's own account: STARTTLS, SASL PLAIN `<success/>`, bind `…@nil.am/spike`, session, disco of the server and its components (pubsub, MUC, HTTP upload). nil.am limits pre-login stanzas to 10,000 bytes (`urn:xmpp:stream-limits:0`), a useful data point for U5. Its certificate was not yet checked by uxmpp (U3 open), which the spike states as a warning.
+**Real public server:** the same build also logged in to **nil.am** (a public Prosody server, Let's Encrypt certificate) with a team member's own account: STARTTLS, SASL PLAIN `<success/>`, bind `…@nil.am/spike`, session, disco of the server and its components (pubsub, MUC, HTTP upload). nil.am limits pre-login stanzas to 10,000 bytes (`urn:xmpp:stream-limits:0`), a useful data point for U5. Since U3 the certificate is checked too (Let's Encrypt chain from the system store, name `nil.am`); see §3.1.
 
 The full sequence (STARTTLS, TLS 1.3, SASL PLAIN, bind, session, disco, roster, presence) takes about 170 ms. That the session is TLS 1.3 shows in Prosody's offer of the `tls-exporter` channel binding (TLS 1.2 sessions offer `tls-unique`).
+
+### 3.1 U3: certificate verification (2026-12-09)
+
+Before: `VerifyCert` set `SSL_VERIFY_PEER` but loaded no trust anchors, so it had to stay off, and any certificate for any name was accepted. A failed TLS upgrade also left the plain socket open, so the caller waited forever.
+
+```mermaid
+sequenceDiagram
+    participant C as uxmpp
+    participant S as Server
+    C->>S: STARTTLS
+    S-->>C: proceed
+    C->>S: ClientHello (SNI = JID domain)
+    S-->>C: certificate chain
+    Note over C: chain -> system CA store or CertCAFile<br/>name == JID domain (SSL_set1_host)
+    alt valid
+        C->>S: new stream, SASL ...
+    else invalid
+        C--xS: alert, close socket
+        Note over C: OnError "TLS failed: ... hostname mismatch (expected x)"<br/>then OnLogout
+    end
+```
+
+| Layer | Change |
+|---|---|
+| `ssl_openssl_lib` | Bindings: `SSL_ctrl` (SNI), `SSL_CTX_set_default_verify_paths`, `SSL_set1_host`, `X509_verify_cert_error_string` |
+| `blcksock` / `ssl_openssl` | `TCustomSSL.SNIHost`; system CA store when `VerifyCert`; hostname check; readable verify error |
+| `tcpsynapse` | `VerifyCert`, `CertCAFile`, `TLSHostName` passed to the socket thread; socket closed on TLS failure, error reported once |
+| `uxmpp` | `TXmpp.VerifyCert` (default **on**), `CertCAFile`; host to check = JID domain, not the connect host |
+
+Test: `tests/uxmpp/tls_verify_test.sh` runs `login_spike` against Prosody and against `fake_starttls_server.py` (a one-shot STARTTLS server that presents any certificate):
+
+| Case | Expected | Result |
+|---|---|---|
+| Prosody, valid certificate | login | PASS |
+| Trusted certificate, wrong name | refused, disconnected, `hostname mismatch` | PASS |
+| SNI | server sees the JID domain | PASS |
+| Self-signed certificate | refused, disconnected | PASS |
+| CA not trusted (system store hidden) | refused, disconnected | PASS |
+| Same, CA given as `CertCAFile` | login | PASS |
+
+**Two read bugs found on nil.am** (fixed on the same branch). With verification on, nil.am accepted the login and bind, but `OnLogin` never fired:
+
+1. The receive loop read only when `select()` saw bytes on the socket. The tail of a large TLS record was already decrypted inside OpenSSL (`SSL_pending`), invisible to `select()`, so it arrived only with the next server packet. Fix: also read when `SSL_pending` > 0.
+2. When two stanzas came in one read, the framing passed both to the XML parser, which queued both, but `ParseTags` popped only one. Every later stanza was then handled one step late; the last disco reply never was, so the roster was never requested. Fix: pop all queued tags. Proper framing remains U5.
+
+After both: local accounts PASS, nil.am PASS (logged in about 2.4 s after connecting, certificate verified).
 
 ### Found on the way (open)
 
 | Problem | Plan |
 |---|---|
-| When TLS setup fails, uxmpp reports the error but stays connected, so the caller waits forever | Disconnect in `OnSSLFailed` (with U3) |
 | `TXmpp.Create` creates an LCL `TTimer`, so uxmpp cannot run without a GUI widgetset (`nogui`: "No timers available") | Replace with a non-LCL timer (with U6) |
 | `DoOnDebugXML` only parses chunks that contain `<`, which confirms U5 (chunks without `<` are dropped) | U5 |
 | No DNS SRV lookup, and the stream header's `to` is the *connect host*, not the JID's domain. Works only when the server is reachable at the domain itself (true for nil.am and localhost). | Resolve `_xmpp-client._tcp`; always send the JID domain as `to` |
@@ -137,7 +182,13 @@ read -rs XMPUHI_PASSWORD && export XMPUHI_PASSWORD
 unset XMPUHI_PASSWORD           # on its own line
 ```
 
-It connects to the JID's domain on port 5222 and prints a warning while certificate verification (U3) is still open.
+It connects to the JID's domain on port 5222. Certificate verification is always on; there is deliberately no switch to turn it off. Test-only overrides (used by `tls_verify_test.sh`): `XMPUHI_CONNECT_HOST`, `XMPUHI_CONNECT_PORT`, `XMPUHI_CA_FILE` (extra CA, PEM).
+
+TLS verification test (needs the local Prosody and `server/certs/`):
+
+```bash
+bash tls_verify_test.sh         # 6 cases, prints PASS/FAIL per case
+```
 
 | Exit code | Meaning |
 |---|---|
@@ -161,6 +212,16 @@ It reads the account password from `.env` (made by `setup-wsl.sh`). It is built 
 | `f32fe36` | ssl_openssl: fix TLS 1.3 login deadlock, require TLS 1.2+ (U2) |
 | `aa5db98` | uxmpp: send only the localpart as SASL authcid (U4) |
 
+**uxmpp** (branch `fix/tls-verify`, offered upstream as the next pull request):
+
+| Commit | Fix |
+|---|---|
+| `302cf94` | ssl_openssl: verify server certificate and hostname, send SNI (U3) |
+| `30e5cc9` | tcpsynapse: pass TLS settings, drop the connection if TLS fails (U3) |
+| `7e3f3d1` | uxmpp: verify the server certificate by default (U3) |
+| `bd9628c` | tcpsynapse: read data OpenSSL has already decrypted |
+| `7e58498` | uxmpp: handle every stanza in a fragment |
+
 **xmpuhi** (`main`):
 
 | Commit | What |
@@ -170,6 +231,8 @@ It reads the account password from `.env` (made by `setup-wsl.sh`). It is built 
 | `8130f3a` | vendor: bump uxmpp to the fix branch; PLAN progress |
 | `9521a02` | vendor: submodule points at the fork |
 | `7f6c803` | docs: progress report, README status, compressed timeline |
+| `63bd42f` | tests/uxmpp: login_spike works with any real account |
+| `bbd4542` | vendor: uxmpp fixes merged upstream (PR #1) |
 
 ---
 
@@ -177,9 +240,9 @@ It reads the account password from `.env` (made by `setup-wsl.sh`). It is built 
 
 In order (timeline: [PLAN §7](../01-plan/PLAN.md#7-timeline)):
 
-1. **U3:** SNI, `SSL_VERIFY_PEER`, hostname check (`SSL_set1_host`), trust the dev CA; disconnect when TLS fails. After this, the PLAN milestone "logs in with TLS 1.3 and a verified certificate" is met.
+1. ~~U3~~ done (§3.1). Next: the thermostat bot and the client, so the end-to-end demo works.
 2. **U5:** stanza framing (several stanzas per chunk, chunks without `<`, stanzas split across chunks, buffer cap).
 3. **U6:** `OnStanza`, public `SendStanza`, `SendIQ` with callback and timeout, non-LCL timer.
 4. **U7:** answer ping and disco#info, roster pushes, `service-unavailable`.
 5. In parallel (teammate B): `bots/common` + thermostat bot, then the client's `rui/` parser and model.
-6. Offer U3 (and every later fix) upstream the same way: one branch, one commit per fix, one pull request.
+6. Offer every later fix upstream the same way: one branch, one commit per fix, one pull request.
