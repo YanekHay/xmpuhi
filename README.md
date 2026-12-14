@@ -12,14 +12,17 @@ flowchart LR
 
 ## Status
 
-| Done | Next |
-|---|---|
-| Plan and protocol spec | Thermostat bot (Level 1 + Level 2) |
-| One-script dev environment (WSL2, Prosody with TLS 1.3, test accounts) | Client: login, contacts, UI renderer, session |
-| **uxmpp builds with Lazarus 4.4 and logs in over TLS 1.3** (4 fixes, merged upstream as [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) | Poll and evil bots, conformance tests |
-| **uxmpp verifies the server certificate and hostname** (U3), drops the connection when TLS fails, and logs in to a public server (2 more read fixes); branch `fix/tls-verify`, offered upstream | U5-U7: stanza framing, generic stanza API, correct XMPP entity |
+Everything in the MUST tier works end to end and is covered by tests (`bash scripts/run-tests.sh`: **ALL PASSED**).
 
-Details, root causes and how to verify: [docs/03-progress/PROGRESS.md](docs/03-progress/PROGRESS.md).
+| Part | State |
+|---|---|
+| uxmpp | Builds with Lazarus 4.4, logs in over **TLS 1.3 with a verified certificate** (local Prosody and the public nil.am). 4 fixes merged upstream ([PR #1](https://github.com/norayr/uxmpp/pull/1)); 7 more on our fork (certificate check, two read bugs, stanza API, thread teardown) |
+| Bots | `bots.thermostat` (core widgets, value pushes, BoB image), `bots.poll` (structural updates), `bots.evil` (every malicious case). Level 1 (ad-hoc commands) and Level 2 |
+| Client | Login, roster contacts with a UI badge, Level-2 renderer for the core widgets, events, patches, pushes, revision rules, dirty fields, BoB images, Level-1 fallback |
+| Tests | 28 client unit tests, **P-01..P-19** on both bots (38), **C-01..C-20** against the evil bot (20), uxmpp TLS checks (6) |
+
+Not done (SHOULD/STRETCH): optional widget sets `#table`, `#chart`, `#media`, `#upload`; XEP-0115 caps cache; date/time pickers (shown as text fields); uxmpp framing rewrite (U5) and non-LCL timer. Details: [docs/03-progress/PROGRESS.md](docs/03-progress/PROGRESS.md).
+
 
 ## Documentation
 
@@ -37,11 +40,11 @@ Details, root causes and how to verify: [docs/03-progress/PROGRESS.md](docs/03-p
 | Path | Contents | Language |
 |---|---|---|
 | [client/](client/) | The desktop client | Free Pascal / Lazarus |
-| [vendor/uxmpp/](vendor/uxmpp/) | uxmpp as a git submodule: our fork [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), pinned to upstream `master` (`e43a94e`) | Free Pascal |
+| [vendor/uxmpp/](vendor/uxmpp/) | uxmpp as a git submodule: our fork [YanekHay/uxmpp](https://github.com/YanekHay/uxmpp), branch `feat/stanza-api` (upstream `master` + our fixes) | Free Pascal |
 | [bots/](bots/) | Reference providers + the malicious test provider | Python |
 | [tests/](tests/) | Conformance tests (P-xx provider, C-xx client) and the uxmpp login check | Python / Pascal |
 | [server/](server/) | Prosody development config | Lua |
-| [scripts/](scripts/) | `setup-wsl.sh` (whole dev environment), `make-dev-certs.sh` (local CA + certificates) | Bash |
+| [scripts/](scripts/) | `setup-wsl.sh` (whole dev environment), `make-dev-certs.sh` (local CA + certificates), `seed_roster.py` (alice's contacts), `run-tests.sh` (every suite) | Bash / Python |
 
 ## Quick start
 
@@ -52,10 +55,16 @@ git clone --recurse-submodules git@github.com:YanekHay/xmpuhi.git
 cd xmpuhi
 bash scripts/setup-wsl.sh            # toolchain, Prosody, certs, accounts (.env), venv
 
-# check that uxmpp logs in over TLS 1.3
-cd tests/uxmpp
-lazbuild --ws=gtk2 login_spike.lpi
-./login_spike alice                  # prints the stanza trace, ends with RESULT: PASS
+source ~/.venvs/xmpuhi/bin/activate
+python scripts/seed_roster.py        # alice <-> thermo, poll, evil (once)
+
+# the demo: a bot and the client
+python -m bots.thermostat &          # or bots.poll
+cd client && lazbuild --ws=gtk2 xmpuhi.lpi
+./xmpuhi --account=alice             # logs in; click "thermo@localhost" (UI badge)
+
+# everything: builds + all test suites
+cd .. && bash scripts/run-tests.sh   # ends with ALL PASSED
 ```
 
 Already cloned before the submodule moved to the fork? Run:

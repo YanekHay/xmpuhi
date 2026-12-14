@@ -2,7 +2,7 @@
 
 What has been built and verified so far, how to check it yourself, and what's next. The plan is in [PLAN.md](../01-plan/PLAN.md), the protocol in [SPEC.md](../02-spec/SPEC.md).
 
-**Last updated:** 2026-12-08. **Intermediate checkpoint:** 2026-12-09. **Final submission:** 2026-12-15.
+**Last updated:** 2026-12-15. **Intermediate checkpoint:** 2026-12-09. **Final submission:** 2026-12-15.
 
 ---
 
@@ -15,10 +15,11 @@ What has been built and verified so far, how to check it yourself, and what's ne
 | Development environment | Done and verified: one script sets up WSL2 Ubuntu with FPC, Lazarus, Prosody (TLS 1.3, local CA), five test accounts and a Python venv |
 | uxmpp: build, TLS, login | **Done and merged upstream.** uxmpp builds with Lazarus 4.4 and logs in over **TLS 1.3** (U0, U1, U2, U4; [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) |
 | uxmpp: certificate verification (U3) | **Done** (branch `fix/tls-verify`, offered upstream): certificate chain and hostname checked against the JID's domain, SNI sent, connection dropped on TLS failure. Logs in to nil.am with verification on |
-| uxmpp: framing, stanza API, correct entity (U5-U7) | Open: next |
-| Client (`client/`) | Not started: needs U5/U6 |
-| Bots (`bots/`) | Not started |
-| Conformance tests (`tests/provider`, `tests/client`) | Not started. One regression check exists: `tests/uxmpp/login_spike` |
+| uxmpp: stanza API (U6), correct entity (U7) | **Done.** `OnStanza`/`SendStanza`/`NewID`/`BoundJID` in uxmpp; `SendIQ` matched by id and `from`, disco#info, ping, roster pushes and `service-unavailable` in the client's `XmppLink` (§7) |
+| uxmpp: framing (U5) | **Partly.** Several stanzas per read are handled (fix on `fix/tls-verify`); chunks without `<` are still dropped and the buffer has no cap |
+| Bots (`bots/`) | **Done:** provider framework, thermostat, poll, evil (§7) |
+| Client (`client/`) | **Done for the MUST tier:** login, contacts, Level-2 renderer, events/patches/pushes, Level-1 fallback (§7) |
+| Conformance tests | **All green:** P-01..P-19 on both bots (38), C-01..C-20 (20), 28 unit tests, 6 TLS cases. One command: `bash scripts/run-tests.sh` |
 
 ---
 
@@ -158,7 +159,7 @@ After both: local accounts PASS, nil.am PASS (logged in about 2.4 s after connec
 
 | Problem | Plan |
 |---|---|
-| `TXmpp.Create` creates an LCL `TTimer`, so uxmpp cannot run without a GUI widgetset (`nogui`: "No timers available") | Replace with a non-LCL timer (with U6) |
+| `TXmpp.Create` creates an LCL `TTimer`, so uxmpp cannot run without a GUI widgetset (`nogui`: "No timers available") | Still open: our client is a GUI app, so it does not block anything; a non-LCL timer would help headless users |
 | `DoOnDebugXML` only parses chunks that contain `<`, which confirms U5 (chunks without `<` are dropped) | U5 |
 | No DNS SRV lookup, and the stream header's `to` is the *connect host*, not the JID's domain. Works only when the server is reachable at the domain itself (true for nil.am and localhost). | Resolve `_xmpp-client._tcp`; always send the JID domain as `to` |
 
@@ -222,6 +223,13 @@ It reads the account password from `.env` (made by `setup-wsl.sh`). It is built 
 | `bd9628c` | tcpsynapse: read data OpenSSL has already decrypted |
 | `7e58498` | uxmpp: handle every stanza in a fragment |
 
+**uxmpp** (branch `feat/stanza-api`, on top of `fix/tls-verify`; the submodule is pinned here):
+
+| Commit | Fix |
+|---|---|
+| `1375e9c` | uxmpp: generic stanza API: OnStanza, SendStanza, NewID, BoundJID (U6) |
+| `c4caab5` | tcpsynapse: wait for the socket thread before freeing it |
+
 **xmpuhi** (`main`):
 
 | Commit | What |
@@ -233,16 +241,81 @@ It reads the account password from `.env` (made by `setup-wsl.sh`). It is built 
 | `7f6c803` | docs: progress report, README status, compressed timeline |
 | `63bd42f` | tests/uxmpp: login_spike works with any real account |
 | `bbd4542` | vendor: uxmpp fixes merged upstream (PR #1) |
+| `55baea9` | tests/uxmpp: TLS certificate verification test |
+| `156e8fe` | vendor: uxmpp verifies certificates (U3), two read fixes |
+| `4e1f0c7` | bots: provider framework and thermostat bot (Level 1 + Level 2) |
+| `73ca304` | client: remote-UI client (login, contacts, renderer, session) |
+| `f6e8a01` | bots: poll bot (structural updates); provider tests run on both bots |
+| `5b28074` | bots, tests: evil bot and client conformance tests C-01..C-20 |
+| `da225c7` | client: Level 1 fallback (XEP-0050 ad-hoc commands) |
 
 ---
 
-## 6. Next steps
+## 6. Next steps (after submission)
 
-In order (timeline: [PLAN §7](../01-plan/PLAN.md#7-timeline)):
+1. **U5 properly:** replace uxmpp's hand-written framing with a streaming parser; keep chunks without `<`; cap the buffer.
+2. Optional widget sets: `#table`, `#chart` (TAChart), then `#media`; XEP-0115 caps cache; date/time pickers.
+3. Non-LCL timer in uxmpp, so it runs headless.
+4. Offer `fix/tls-verify` and `feat/stanza-api` upstream (one pull request each).
 
-1. ~~U3~~ done (§3.1). Next: the thermostat bot and the client, so the end-to-end demo works.
-2. **U5:** stanza framing (several stanzas per chunk, chunks without `<`, stanzas split across chunks, buffer cap).
-3. **U6:** `OnStanza`, public `SendStanza`, `SendIQ` with callback and timeout, non-LCL timer.
-4. **U7:** answer ping and disco#info, roster pushes, `service-unavailable`.
-5. In parallel (teammate B): `bots/common` + thermostat bot, then the client's `rui/` parser and model.
-6. Offer every later fix upstream the same way: one branch, one commit per fix, one pull request.
+---
+
+## 7. Bots, client and tests (2026-12-14 / 15)
+
+```mermaid
+flowchart LR
+    subgraph client["client (Lazarus)"]
+        view["view/: MainForm, RuiRenderer"] --> rui["rui/: parser, session, image checks<br/>(no LCL, unit-tested)"]
+        view --> net["net/XmppLink"]
+        net --> ux["vendor/uxmpp<br/>OnStanza / SendStanza"]
+    end
+    ux <-->|"TLS 1.3, verified cert"| prosody["Prosody"]
+    prosody <--> thermo["bots.thermostat"]
+    prosody <--> poll["bots.poll"]
+    prosody <--> evil["bots.evil (tests)"]
+```
+
+### Bots (`bots/`, Python + slixmpp)
+
+| Part | What it does |
+|---|---|
+| `common/ui.py` | Fields + layout tree -> `<ui>`; diff of two UIs -> `<patch>` operations, or "structure changed" -> full `<ui>` |
+| `common/validate.py` | SPEC 10.2 in order: unknown-widget, bad-event, read-only, too-long, not-an-option, not-boolean, datatype, out-of-range, duplicate, unknown-field. All values checked before any is applied |
+| `common/provider.py` | Disco features + UI list, get-ui / event / close, sessions bound to the full JID, rev/struct, pushes (`headline` + `no-store`), offline -> session gone, idle timeout, flood -> `resource-constraint`, allow-list or mutual subscription, Level-1 commands with the same fields |
+| `thermostat` | Shared device state: slider, +/- buttons, note, eco, room, hidden + fixed fields, a gauge image via BoB; simulated room temperature (value pushes); "Saved at" push |
+| `poll` | Question -> vote -> results: a new `<ui>` (structural update); "Next question" pushes a new structure to every open session |
+| `evil` | One UI node per C-xx case, plus a spoofing second resource and pushes from `mallory` (not in the roster) |
+
+### Client (`client/`, Free Pascal + LCL)
+
+| Unit | What it does |
+|---|---|
+| `rui/ruiparser` | Every SPEC 9.1 limit; closed element/attribute lists; enum values; widget/field-type table; one id/var namespace; URI schemes; no DTD. A rejected UI is never partly built |
+| `rui/ruisession` | Revision rules (old -> ignore, next -> apply, gap -> re-fetch), dirty fields kept while focused, one event in flight with change events merged |
+| `rui/ruiimage` | PNG/JPEG/GIF size and pixel dimensions read from the header **before** decoding |
+| `net/xmpplink` | Login (verification always on), roster, presence, `SendIQ` matched by id **and** `from`, answers disco#info / ping / roster pushes, `service-unavailable` for anything else |
+| `view/ruirenderer` | Core widgets via the Appendix A mapping; captions are plain text (`ShowAccelChar` off, `&` doubled); `orient="auto"` |
+| `view/mainform` | Contacts from the roster with a "UI" badge (disco), directed presence, get-ui, events, pushes, BoB images, Level-1 fallback; scripted runs: `--account --open --node --event --shot --quit-after --level1` |
+
+Demo screens (scripted runs): the thermostat after "+" (target 21 -> 22 by patch, room temperature by push, gauge from BoB); the poll after voting (whole UI replaced by the results); the Level-1 form of the same thermostat; the evil C-16 case (markup shown literally).
+
+### Found and fixed on the way
+
+| Problem | Fix |
+|---|---|
+| uxmpp had no way to send or receive any stanza except its built-in ones | U6: `OnStanza`, `SendStanza`, `NewID`, `BoundJID` (`1375e9c`) |
+| Closing the client crashed (SIGSEGV) or hung: on Linux the socket thread was freed while still running, and freed its socket first | Wait for the thread, serving `Synchronize` meanwhile (`c4caab5`) |
+| Widgets without an `id` (a plain label, a fixed field) were drawn empty | Fill every control at creation, not only keyed ones |
+| A 90 KB stanza took ~9 s to arrive | Not the client: Prosody's `mod_limits` throttles the **sender's** upload (~10 kB/s after a burst). The client parses and rejects it in milliseconds |
+
+### Tests
+
+| Suite | Count | Result |
+|---|---|---|
+| `client/tests/ruitests` (fpcunit, headless) | 28 | pass |
+| `tests/provider` P-01..P-19, on thermostat and poll | 38 | pass |
+| `tests/client` C-01..C-20 against `bots.evil` (real client, real server) | 20 | pass (C-18 at unit level: it needs keyboard focus) |
+| `tests/uxmpp/tls_verify_test.sh` | 6 | pass |
+| `tests/uxmpp/login_spike` alice, thermo | 2 | pass |
+
+Run everything: `bash scripts/run-tests.sh`.

@@ -76,8 +76,11 @@ Regression check: `tests/uxmpp/login_spike` (headless login, prints the stanza t
 | new | When TLS setup fails, uxmpp reports the error but never disconnects, so the caller hangs | Close the socket after `OnSSLFailed` (-> `OnLogout`), report the error once | done (with U3) |
 | new | Public server (nil.am): login stops after bind. The tail of a large TLS record stays decrypted inside OpenSSL while `select()` sees an empty socket. | Also read when `SSL_pending` > 0 | done |
 | new | Same server: two stanzas in one read are handed to the parser together, `ParseTags` pops only one, so every later stanza is one step late and `OnLogin` never fires | Pop all queued tags (proper framing still U5) | done |
-| new | `TXmpp.Create` makes an LCL `TTimer`, so uxmpp fails under the `nogui` widgetset ("No timers available") | Use a non-LCL timer (with U6) | open |
-| new | `DoOnDebugXML` only processes chunks that contain `<`: matches U5 (chunks without `<` dropped) | (U5) | confirmed in code, open |
+| U6 | No public way to send or receive any stanza besides the built-in ones | `OnStanza` (with `Handled`), `SendStanza`, `NewID`, `BoundJID`; `SendIQ` matched by id + `from` lives in the client's `XmppLink` | done (`feat/stanza-api`) |
+| U7 | uxmpp did not answer disco#info, ping or unknown iqs | Answered in the client's `XmppLink` via `OnStanza` (C-19 verified) | done (client side) |
+| new | Freeing `TXmpp` on Linux: SIGSEGV or hang (thread freed while running, socket freed first) | Wait for the thread, serving `Synchronize` | done (`feat/stanza-api`) |
+| new | `TXmpp.Create` makes an LCL `TTimer`, so uxmpp fails under the `nogui` widgetset ("No timers available") | Use a non-LCL timer | open (no impact on our GUI client) |
+| U5 | `DoOnDebugXML` only processes chunks that contain `<` (chunks without `<` dropped); no buffer cap | Streaming parser + cap | partly: several stanzas per read work; rest open |
 
 ---
 
@@ -192,6 +195,8 @@ The original three-week timeline (9 Nov - 1 Dec) no longer applies: the deadline
 | **Sat 12 - Sun 13 Dec** | RuiSession: events, patches, pushes, rev rules. `bots/evil`, C-01..C-20. | Level1Form. Poll bot (structural updates, table, chart). Image via BoB. `orient="auto"`. P-15..P-19. | **End-to-end demo:** pick the thermostat → UI appears → `+` changes the label → pushed "Saved at" appears. |
 | **Mon 14 Dec** | Authorization + offline cleanup. U8. Bug fixing. | Optional sets as time allows. Report. | All MUST tests green. Poll bot works. |
 | **Tue 15 Dec** | | | Report + demo video + README. **Submit.** |
+
+**Actual (2026-12-15):** the 10-14 Dec work was done on 14-15 Dec. MUST tier complete: U1-U4, U6, U7 done, U5 partly; thermostat, poll and evil bots; client with Level 1 + Level 2; P-01..P-19 (both bots), C-01..C-20 and the unit tests all green. Not done: optional sets, caps cache, date/time pickers, U8. Status: [PROGRESS.md](../03-progress/PROGRESS.md).
 
 ---
 

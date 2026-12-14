@@ -60,11 +60,13 @@ done
 
 ## 5. Python bots and tests
 
+`setup-wsl.sh` already made the venv in `~/.venvs/xmpuhi`. Give alice her contacts once (mutual subscription with thermo, poll, evil; mallory stays a stranger):
+
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -e ".[dev]"
-pytest            # provider conformance tests (tests/provider)
+source ~/.venvs/xmpuhi/bin/activate
+python scripts/seed_roster.py        # prints "alice <-> thermo@localhost: both" etc.
+python -m bots.thermostat            # a provider; also bots.poll, bots.evil (tests only)
+python -m pytest tests/provider      # P-01..P-19 on both bots (starts them itself)
 ```
 
 ## 6. Check uxmpp: login spike
@@ -81,7 +83,16 @@ Exit codes and details: [PROGRESS.md §4](../03-progress/PROGRESS.md#4-regressio
 
 ## 7. Lazarus client
 
-Open `client/xmpuhi.lpi` in Lazarus, or build from the command line with `lazbuild client/xmpuhi.lpi`. The project file doesn't exist yet; it comes once U5/U6 are done (see PLAN §7).
+```bash
+cd client
+lazbuild --ws=gtk2 xmpuhi.lpi
+./xmpuhi                             # type JID + password, Connect
+./xmpuhi --account=alice             # or: password from .env, connects at once
+```
+
+Click a contact with the **UI** badge. Options for scripted runs and tests: `--open=JID`, `--node=NODE`, `--event=SOURCE:NAME`, `--shot=FILE.png`, `--quit-after=SECONDS`, `--level1` (force the ad-hoc command fallback). An extra trusted CA for the server certificate: `XMPUHI_CA_FILE=path.pem`.
+
+All builds and test suites at once: `bash scripts/run-tests.sh`.
 
 ## 8. Smoke test without our client
 

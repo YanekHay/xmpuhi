@@ -7,6 +7,6 @@
 | `bots.poll` | Structural updates (a full new `<ui>` per question), radio, progress, table, chart | `poll@localhost` |
 | `bots.evil` | Sends every malformed or malicious case from SPEC §11 (C-xx). **Tests only.** | `evil@localhost` |
 
-Run (once implemented), from the repo root with the venv active: `python -m bots.thermostat`.
+Run from the repo root with the venv active: `python -m bots.thermostat` (or `bots.poll`, `bots.evil`); `-v` logs XMPP traffic. Each prints `READY <full JID>` once logged in. Who may use a bot: mutual subscription, or the allow-list `XMPUHI_ALLOW` (default `alice@localhost`).
 
 Credentials come from environment variables or `.env` (git-ignored). Never hard-code passwords.

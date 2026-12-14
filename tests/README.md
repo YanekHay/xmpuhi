@@ -10,4 +10,4 @@ Test ids come from [SPEC §11](../docs/02-spec/SPEC.md#11-conformance-tests). Na
 
 Unit tests for the client's parser and session logic live in `client/tests/` (fpcunit).
 
-They all need the local Prosody from [SETUP.md](../docs/00-getting-started/SETUP.md) to be running.
+They all need the local Prosody from [SETUP.md](../docs/00-getting-started/SETUP.md) to be running, and the roster from `scripts/seed_roster.py`. The client tests also need the built client and a display (WSLg). Everything at once: `bash scripts/run-tests.sh`.
