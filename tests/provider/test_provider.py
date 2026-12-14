@@ -26,7 +26,20 @@ PROFILE = {
         listf=("room", "garage"),
         boolf="eco",
         rangef=("target", "31", "25"),       # var, out-of-range value, valid value
+        apply=("target", "target"),          # an event that only applies the values
         command="thermostat",
+    ),
+    "poll": dict(
+        ok=("choice", "pick"),
+        ok_values={"choice": "http"},        # pick a different answer -> status changes
+        ok_patch_id="status",
+        readonly="info",
+        text=("comment", 100),
+        listf=("choice", "maybe"),
+        boolf="anon",
+        rangef=("confidence", "9", "4"),
+        apply=("choice", "pick"),
+        command="poll",
     ),
 }
 
@@ -48,7 +61,7 @@ def assert_error(t, el, cond, app=None, **attrs):
 async def test_p01_normal_event(alice, bot, prof):
     r = await open_ui(alice, bot["jid"], bot["node"])
     src, name = prof["ok"]
-    t, el = await r.event(src, name)
+    t, el = await r.event(src, name, fields=r.with_values(**prof.get("ok_values", {})))
     assert t == "result"
     assert el is not None and el.tag == q("patch"), "reply must carry a patch"
     # rev = previous + 1; a value push may have arrived in between, so >= 2
@@ -71,8 +84,10 @@ async def test_p03_stale_ui(alice, bot, prof):
 
 async def test_p04_old_rev_after_value_push_accepted(alice, bot, prof):
     r = await open_ui(alice, bot["jid"], bot["node"])
-    t, _ = await r.event(*prof["ok"])        # rev moves past struct
-    assert t == "result" and r.rev > r.struct
+    var, _, good = prof["rangef"]
+    other = good if r.values()[var] != [good] else str(int(good) - 1)
+    t, _ = await r.event(*prof["ok"], fields=r.with_values(**{var: other}))
+    assert t == "result" and r.rev > r.struct   # a value change moved rev past struct
     t, el = await r.event(*prof["ok"], rev=r.struct)
     assert t == "result", error_of(el)
 
@@ -211,7 +226,7 @@ async def test_p19_level1_matches_level2(alice, bot, prof):
     r2 = await open_ui(alice, bot["jid"], bot["node"])
     assert r2.values()[var] == [target]
     # the same value through Level 2 gives the same state
-    t, _ = await r2.event(var, var, fields=r2.with_values(**{var: target}))
+    t, _ = await r2.event(*prof["apply"], fields=r2.with_values(**{var: target}))
     assert t == "result"
     r3 = await open_ui(alice, bot["jid"], bot["node"])
     assert r3.values()[var] == [target]

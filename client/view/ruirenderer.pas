@@ -37,6 +37,7 @@ type
     procedure Register(const Key: string; Inner, Outer: TControl);
     procedure ApplyCommon(N: TRuiNode; C, Outer: TControl);
     procedure WriteControl(const Key: string);
+    procedure WriteNode(N: TRuiNode; C, Outer: TControl);
     procedure ReadControl(const Key: string);
     procedure Fire(const Key: string; IsRelease: Boolean);
     procedure CtlChange(Sender: TObject);
@@ -399,9 +400,12 @@ begin
     Result := MakeInput(N, AParent, Outer);
   end;
   if Outer = nil then Outer := Result;
+  // keyless images still need a key to receive their picture; '#' can never
+  // appear in a provider's id, so this cannot collide
+  if (N.Key = '') and (N.Tag = 'image') then
+    N.SetAttr('id', '#img' + IntToStr(FKeys.Count));
   if N.Key <> '' then Register(N.Key, Result, Outer);
-  ApplyCommon(N, Result, Outer);
-  if N.Key <> '' then WriteControl(N.Key);
+  WriteNode(N, Result, Outer);
 end;
 
 procedure TRuiRenderer.Build(ASession: TRuiSession);
@@ -479,20 +483,26 @@ end;
 procedure TRuiRenderer.WriteControl(const Key: string);
 var
   I, J: Integer;
-  C, Outer: TControl;
   N: TRuiNode;
-  F: TRuiField;
-  Was: Boolean;
 begin
   I := FKeys.IndexOf(Key);
   if I < 0 then Exit;
-  C := TControl(FKeys.Objects[I]);
-  Outer := TControl(FBoxes.Objects[I]);
   N := FSession.Doc.WidgetByKey(Key);
   if N = nil then
     for J := 0 to FExtra.Count - 1 do
       if TRuiNode(FExtra[J]).Key = Key then N := TRuiNode(FExtra[J]);
-  if N = nil then Exit;
+  if N <> nil then
+    WriteNode(N, TControl(FKeys.Objects[I]), TControl(FBoxes.Objects[I]));
+end;
+
+procedure TRuiRenderer.WriteNode(N: TRuiNode; C, Outer: TControl);
+var
+  J: Integer;
+  F: TRuiField;
+  Was: Boolean;
+  Key: string;
+begin
+  Key := N.Key;
   F := nil;
   if N.HasAttr('var') then F := FSession.Doc.FieldByVar(N.Attr('var'));
   Was := FUpdating;

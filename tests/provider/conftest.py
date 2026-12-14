@@ -22,7 +22,8 @@ from bots.common import config
 from bots.common.ui import NS, XDATA, q
 
 STANZAS = "urn:ietf:params:xml:ns:xmpp-stanzas"
-BOTS = {"thermostat": ("bots.thermostat", "thermostat")}
+BOTS = {"thermostat": ("bots.thermostat", "thermostat"),
+        "poll": ("bots.poll", "poll")}
 
 
 class TestClient(ClientXMPP):

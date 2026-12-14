@@ -39,7 +39,7 @@ class Thermostat(Provider):
         self.add_event_handler("session_start", self._start_sim)
 
     # ------------------------------------------------------------- view ----
-    def build_ui(self, node: str) -> UI:
+    def build_ui(self, node: str, owner=None) -> UI:
         heating = max(0, min(100, int((self.target - self.current) * 25)))
         fields = [
             Field("target", "text-single", "Target", [str(self.target)],

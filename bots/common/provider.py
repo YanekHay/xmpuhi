@@ -4,7 +4,7 @@ A bot subclasses `Provider` and implements:
 
     NODES = {"thermostat": "Thermostat"}        # node -> name (first = default)
     COMMANDS = {"temp_up": ("Raise temperature", "thermostat", "temp_up")}
-    def build_ui(self, node) -> UI               # current UI from the bot's state
+    def build_ui(self, node, owner) -> UI        # current UI for this viewer (full JID)
     async def apply(self, node, values, action, sender) -> list[(type, text)]
 
 `apply` gets already validated values. Level-2 events call it with the event
@@ -93,7 +93,7 @@ class Provider(ClientXMPP):
         self.add_event_handler("presence_subscribe", self._on_subscribe)
 
     # ------------------------------------------------------------ bot hooks --
-    def build_ui(self, node: str) -> UI:
+    def build_ui(self, node: str, owner: JID | None) -> UI:
         raise NotImplementedError
 
     async def apply(self, node: str, values: dict[str, list[str]], action: str | None,
@@ -196,7 +196,7 @@ class Provider(ClientXMPP):
             if len(mine) >= MAX_SESSIONS_PER_JID:
                 raise Invalid("resource-constraint")
             s = Session(secrets.token_hex(8), owner, node)
-            s.sent = self.build_ui(node)
+            s.sent = self.build_ui(node, owner)
             self.sessions[s.id] = s
         except Invalid as inv:
             return self._error(iq, inv)
@@ -265,7 +265,7 @@ class Provider(ClientXMPP):
     def _refresh(self, s: Session, notes=()) -> ET.Element | None:
         """Re-render one session. Returns a <patch> or <ui> (rev already
         advanced), or None if nothing changed."""
-        new = self.build_ui(s.node)
+        new = self.build_ui(s.node, s.owner)
         ops = s.sent.diff(new)
         if ops is None:
             s.rev += 1
@@ -301,7 +301,7 @@ class Provider(ClientXMPP):
                 self.loop.create_task(self._level1_apply(node, {}, action, iq["from"]))
                 session["notes"] = [("info", self.COMMANDS_DONE.get(action, "Done"))]
                 return session
-            ui = self.build_ui(node)
+            ui = self.build_ui(node, iq["from"])
             x = ET.Element(q("x", XDATA), {"type": "form"})
             ET.SubElement(x, q("title", XDATA)).text = ui.title
             for f in ui.fields:
