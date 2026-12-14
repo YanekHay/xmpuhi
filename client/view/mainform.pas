@@ -36,6 +36,9 @@ type
     FImages: TStringList;        // cid -> TPicture (owned)
     FImgWait: TStringList;       // widget key -> cid
     FCAFile: string;
+    // Level 1 (XEP-0050) fallback: the command's form drawn with default widgets
+    FLevel1, FForceL1: Boolean;
+    FCmdJid, FCmdNode, FCmdSid: string;
     // demo / test automation (command line): --account NAME --open JID
     // --event SRC:NAME --shot FILE (then quit)
     FAuto: TTimer;
@@ -76,6 +79,10 @@ type
     procedure Note(const Kind, AText: string);
     procedure RefreshList;
     procedure LoadImage(const Key, Cid: string);
+    procedure Level1Open(C: TContact);
+    procedure CmdListReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure CmdReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure Level1Submit;
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -284,6 +291,7 @@ begin
   FAutoEvent := Application.GetOptionValue('event');
   FShot := Application.GetOptionValue('shot');
   FOpenNode := Application.GetOptionValue('node');
+  FForceL1 := Application.HasOption('level1');
   FQuitAfter := StrToIntDef(Application.GetOptionValue('quit-after'), 0) * 4;
   if Application.HasOption('account') then
   begin
@@ -612,13 +620,15 @@ var
 begin
   FWant := '';
   case C.Probe of
-    2: begin
+    2: if FForceL1 then Level1Open(C)
+       else
+       begin
          if C.Nodes.Count > 0 then Node := C.Nodes[0] else Node := '';
          if FOpenNode <> '' then Node := FOpenNode;
          FLink.SendDirectedPresence(C.Full);
          RequestUI(C.Full, Node);
        end;
-    3: Note('warn', C.Bare + ' offers ad-hoc commands only (Level 1)');
+    3: Level1Open(C);
     4: Note('info', C.Bare + ' offers no remote UI');
   end;
 end;
@@ -690,6 +700,11 @@ procedure TMainForm.RendererEvent(Sender: TObject; const Source, AName, Value: s
   Merge: Boolean);
 begin
   if FSession = nil then Exit;
+  if FLevel1 then
+  begin
+    if Source = 'l1-complete' then Level1Submit;   // Level 1 has no per-widget events
+    Exit;
+  end;
   if FSession.Queue(Source, AName, Value, Merge) then SendNextEvent;
 end;
 
@@ -889,6 +904,121 @@ begin
       FRenderer.SetImage(FImgWait.Names[I], Pic);
 end;
 
+{ ---- Level 1: XEP-0050 ad-hoc commands --------------------------------- }
+
+procedure TMainForm.Level1Open(C: TContact);
+begin
+  Note('info', 'Level 1: listing commands of ' + C.Full);
+  FLink.SendIQ(C.Full, 'get', '<query xmlns="' + DISCO_ITEMS + '" node="' + COMMANDS_NS + '"/>',
+    @CmdListReply, C);
+end;
+
+procedure TMainForm.CmdListReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  I: Integer;
+  Node: string;
+begin
+  Node := '';
+  if (IqType = 'result') and (Payload <> nil) then
+    for I := 0 to Payload.ChildTags.Count - 1 do
+      if (Node = '') or (Payload.ChildTags[I].GetAttribute('node') = FOpenNode) then
+        Node := Payload.ChildTags[I].GetAttribute('node');
+  if Node = '' then
+  begin
+    Note('warn', From + ' lists no commands');
+    Exit;
+  end;
+  EndSession('');
+  FCmdJid := From;
+  FCmdNode := Node;
+  FCmdSid := '';
+  Note('info', 'Level 1: executing ' + Node);
+  FLink.SendIQ(From, 'set', '<command xmlns="' + COMMANDS_NS + '" node="' + XmlEscape(Node)
+    + '" action="execute"/>', @CmdReply);
+end;
+
+procedure TMainForm.CmdReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  X, T: TXMLTag;
+  I: Integer;
+  Body, Title, Wtag, Cond, App: string;
+  Doc: TRuiDoc;
+begin
+  if IqType <> 'result' then
+  begin
+    Cond := ErrorText(Payload, App);
+    Note('error', 'command refused: ' + Cond + ' ' + App);
+    Exit;
+  end;
+  if (Payload = nil) or (Payload.Name <> 'command') then Exit;
+  FCmdSid := Payload.GetAttribute('sessionid');
+  for I := 0 to Payload.ChildTags.Count - 1 do
+    if Payload.ChildTags[I].Name = 'note' then
+      Note(Payload.ChildTags[I].GetAttribute('type'), Payload.ChildTags[I].Data);
+  X := Payload.GetFirstTag('x');
+  if (Payload.GetAttribute('status') = 'completed') or (X = nil)
+     or (X.GetAttribute('type') <> 'form') then
+  begin
+    if FLevel1 then EndSession('command completed');
+    Exit;
+  end;
+  // the form becomes a <ui>: same parser, same limits, default widgets
+  Title := X.GetBasicText('title');
+  if Title = '' then Title := FCmdNode;
+  Body := '';
+  for I := 0 to X.ChildTags.Count - 1 do
+  begin
+    T := X.ChildTags[I];
+    if (T.Name <> 'field') or (T.GetAttribute('var') = '') then Continue;
+    if (T.GetAttribute('type') = 'hidden') or (T.GetAttribute('type') = 'fixed') then Continue;
+    Wtag := DefaultWidget(T.GetAttribute('type'));
+    if T.GetAttribute('type') = '' then Wtag := 'edit';
+    if Wtag <> '' then
+      Body := Body + '<' + Wtag + ' var="' + XmlEscape(T.GetAttribute('var')) + '"/>';
+  end;
+  Body := '<ui xmlns="' + RUI_NS + '" node="' + XmlEscape(FCmdNode) + '" session="l1-'
+    + XmlEscape(FCmdSid) + '" rev="1" struct="1">' + X.XML
+    + '<layout><window title="' + XmlEscape(Title) + '"><vbox>' + Body
+    + '<button id="l1-complete" text="Complete" event="complete" style="primary"/>'
+    + '</vbox></window></layout></ui>';
+  try
+    Doc := ParseUI(Body, RuiFeatures);
+  except
+    on E: ERuiReject do
+    begin
+      Note('error', 'form rejected: ' + E.Message);
+      Exit;
+    end;
+  end;
+  ShowUI(Doc, From);
+  FLevel1 := True;
+  FHeader.Caption := '  ' + Title + '   (Level 1 command "' + FCmdNode + '" on ' + From + ')';
+end;
+
+procedure TMainForm.Level1Submit;
+var
+  I, J: Integer;
+  F: TRuiField;
+  X: string;
+begin
+  X := '<x xmlns="' + XDATA_NS + '" type="submit">';
+  for I := 0 to FSession.Doc.FieldCount - 1 do
+  begin
+    F := FSession.Doc.Field(I);
+    if F.FieldType = 'fixed' then Continue;
+    X := X + '<field var="' + XmlEscape(F.VarName) + '">';
+    for J := 0 to F.Values.Count - 1 do
+      X := X + '<value>' + XmlEscape(F.Values[J]) + '</value>';
+    X := X + '</field>';
+  end;
+  X := X + '</x>';
+  Note('info', 'Level 1: submitting ' + FCmdNode);
+  FLink.SendIQ(FCmdJid, 'set', '<command xmlns="' + COMMANDS_NS + '" node="' + XmlEscape(FCmdNode)
+    + '" sessionid="' + XmlEscape(FCmdSid) + '" action="complete">' + X + '</command>', @CmdReply);
+end;
+
 procedure TMainForm.CloseUIClick(Sender: TObject);
 begin
   EndSession('');
@@ -903,7 +1033,15 @@ procedure TMainForm.EndSession(const Why: string);
 begin
   if FSession = nil then Exit;
   if (Why = '') and FLink.LoggedIn then
-    FLink.SendIQ(FSession.Provider, 'set', FSession.CloseXML, @CloseReply);
+  begin
+    if FLevel1 then
+      FLink.SendIQ(FCmdJid, 'set', '<command xmlns="' + COMMANDS_NS + '" node="'
+        + XmlEscape(FCmdNode) + '" sessionid="' + XmlEscape(FCmdSid)
+        + '" action="cancel"/>', @CloseReply)
+    else
+      FLink.SendIQ(FSession.Provider, 'set', FSession.CloseXML, @CloseReply);
+  end;
+  FLevel1 := False;
   FRenderer.Clear;
   FreeAndNil(FSession);
   FCloseUI.Enabled := False;
