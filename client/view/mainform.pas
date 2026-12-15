@@ -429,7 +429,9 @@ begin
     Application.Terminate;
     Exit;
   end;
-  if FTicks > 240 then
+  // safety net for scripted runs only (screenshot / scripted event without
+  // --quit-after); a plain --account login is interactive and stays open
+  if (FTicks > 240) and (FQuitAfter = 0) and ((FShot <> '') or (FAutoEvent <> '')) then
   begin
     Note('error', 'automation timed out');
     if FShot <> '' then SaveShot(FShot);
