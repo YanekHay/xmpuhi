@@ -14,7 +14,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST=localhost
-ACCOUNTS=(alice thermo poll evil mallory)
+ACCOUNTS=(alice bob thermo poll evil mallory)
 VENV="$HOME/.venvs/xmpuhi"
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }

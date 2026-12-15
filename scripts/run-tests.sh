@@ -31,7 +31,7 @@ grep -q 'Number of failures:  0' /tmp/ruitests.log && grep -q 'Number of errors:
 step "provider conformance P-01..P-19 (thermostat, poll)"
 python -m pytest tests/provider -q -p no:cacheprovider 2>&1 | tail -2; check ${PIPESTATUS[0]}
 
-step "client conformance C-01..C-20 (against bots.evil)"
+step "client conformance C-01..C-20 (against bots.evil) + designer D-01..D-07"
 python -m pytest tests/client -q -p no:cacheprovider 2>&1 | tail -2; check ${PIPESTATUS[0]}
 
 echo

@@ -1,4 +1,4 @@
-"""Put the bots in alice's roster with a mutual subscription (and alice in theirs).
+"""Put the bots (and bob, if set up) in alice's roster with a mutual subscription (and alice in theirs).
 
 The client only talks to roster contacts (SPEC 9.2); mallory stays out.
 Run once after setup-wsl.sh, from the repo root with the venv active:
@@ -8,6 +8,7 @@ Run once after setup-wsl.sh, from the repo root with the venv active:
 from __future__ import annotations
 
 import asyncio
+import os
 
 from slixmpp import ClientXMPP
 
@@ -15,6 +16,10 @@ from bots.common import config
 
 USER = "alice"
 BOTS = ["thermo", "poll", "evil"]
+# bob: a second person, to view the UIs alice designs (optional account)
+config.load_env()
+if os.environ.get("XMPUHI_BOB_PASSWORD"):
+    BOTS.append("bob")
 
 
 async def login(name: str) -> ClientXMPP:

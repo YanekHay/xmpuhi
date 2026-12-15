@@ -19,7 +19,8 @@ Everything in the MUST tier works end to end and is covered by tests (`bash scri
 | uxmpp | Builds with Lazarus 4.4, logs in over **TLS 1.3 with a verified certificate** (local Prosody and the public nil.am). 4 fixes merged upstream ([PR #1](https://github.com/norayr/uxmpp/pull/1)); 7 more on our fork (certificate check, two read bugs, stanza API, thread teardown) |
 | Bots | `bots.thermostat` (core widgets, value pushes, BoB image), `bots.poll` (structural updates), `bots.evil` (every malicious case). Level 1 (ad-hoc commands) and Level 2 |
 | Client | Login, roster contacts with a UI badge, Level-2 renderer for the core widgets, events, patches, pushes, revision rules, dirty fields, BoB images, Level-1 fallback |
-| Tests | 28 client unit tests, **P-01..P-19** on both bots (38), **C-01..C-20** against the evil bot (20), uxmpp TLS checks (6) |
+| **Designer** | The user designs a UI **for one contact** in the client (add widgets, drag to move, drag the corner to resize, edit texts/values/ranges/options). The contact picks the user in their contact list and sees it; **every edit reaches them live** (a `<patch>` for moves, sizes, texts and values; a new `<ui>` for added or removed widgets). Their clicks and input show up in the designer. New optional widget set `#canvas` (SPEC 6.2) |
+| Tests | 37 client unit tests, **P-01..P-19** on both bots (38), **C-01..C-20** against the evil bot (20), **D-01..D-07** for the designer (7), uxmpp TLS checks (6) |
 
 Not done (SHOULD/STRETCH): optional widget sets `#table`, `#chart`, `#media`, `#upload`; XEP-0115 caps cache; date/time pickers (shown as text fields); uxmpp framing rewrite (U5) and non-LCL timer. Details: [docs/03-progress/PROGRESS.md](docs/03-progress/PROGRESS.md).
 
@@ -62,6 +63,10 @@ python scripts/seed_roster.py        # alice <-> thermo, poll, evil (once)
 python -m bots.thermostat &          # or bots.poll
 cd client && lazbuild --ws=gtk2 xmpuhi.lpi
 ./xmpuhi --account=alice             # logs in; click "thermo@localhost" (UI badge)
+
+# the designer: alice makes a UI for bob, bob sees it (two windows)
+./xmpuhi --account=alice             # pick bob@localhost, "Design UI for contact..."
+./xmpuhi --account=bob               # click alice@localhost (UI badge): every edit appears live
 
 # everything: builds + all test suites
 cd .. && bash scripts/run-tests.sh   # ends with ALL PASSED

@@ -16,6 +16,10 @@ type
   TPushEvent = procedure(Sender: TObject; const From: string; Payload: TXMLTag) of object;
   TJidEvent = procedure(Sender: TObject; const JID, Info: string) of object;
   TTextEvent = procedure(Sender: TObject; const Text: string) of object;
+  { Incoming iq get/set: return True when handled (and answered). }
+  TIqHook = function(Tag: TXMLTag): Boolean of object;
+  { Extra disco#info <feature/>s for this requester. }
+  TFeatureQuery = function(const From: string): string of object;
 
   TPendingIq = class
     Id, Expect: string;          // expected 'from' (full JID), '' = own server
@@ -34,6 +38,8 @@ type
     FOnError, FOnLog: TTextEvent;
     FOnRoster, FOnPresence: TJidEvent;
     FOnPush: TPushEvent;
+    FOnIq: TIqHook;
+    FOnFeatures: TFeatureQuery;
     procedure DoLogin(Sender: TObject);
     procedure DoLogout(Sender: TObject);
     procedure DoError(Sender: TObject; ErrMsg: string);
@@ -42,8 +48,6 @@ type
     procedure DoTimer(Sender: TObject);
     procedure HandleIncomingIq(Tag: TXMLTag);
     function HandleReply(Tag: TXMLTag): Boolean;
-    procedure Reply(Tag: TXMLTag; const Body: string);
-    procedure ReplyError(Tag: TXMLTag; const ErrType, Condition: string);
     procedure Log(const S: string);
   public
     constructor Create;
@@ -54,6 +58,9 @@ type
       Ctx: TObject = nil; TimeoutSec: Integer = 30): string;
     procedure SendRaw(const XML: string);
     procedure SendDirectedPresence(const ToJID: string);
+    procedure Reply(Tag: TXMLTag; const Body: string);
+    { AppXML: an optional application condition (SPEC 8). }
+    procedure ReplyError(Tag: TXMLTag; const ErrType, Condition: string; const AppXML: string = '');
     function OwnJID: string;
     property LoggedIn: Boolean read FLoggedIn;
     property OnLogin: TNotifyEvent read FOnLogin write FOnLogin;
@@ -63,12 +70,14 @@ type
     property OnRoster: TJidEvent read FOnRoster write FOnRoster;       // JID, subscription
     property OnPresence: TJidEvent read FOnPresence write FOnPresence; // full JID, type
     property OnPush: TPushEvent read FOnPush write FOnPush;
+    property OnIq: TIqHook read FOnIq write FOnIq;
+    property OnFeatures: TFeatureQuery read FOnFeatures write FOnFeatures;
   end;
 
 const
   STANZAS_NS = 'urn:ietf:params:xml:ns:xmpp-stanzas';
-  CLIENT_FEATURES: array[0..4] of string = (
-    'http://jabber.org/protocol/disco#info', RUI_NS, 'urn:xmpp:ping',
+  CLIENT_FEATURES: array[0..5] of string = (
+    'http://jabber.org/protocol/disco#info', RUI_NS, RUI_NS + '#canvas', 'urn:xmpp:ping',
     'jabber:x:data', 'urn:xmpp:bob');
 
 function BareJID(const J: string): string;
@@ -285,7 +294,8 @@ begin
   SendRaw(S + '>' + Body + '</iq>');
 end;
 
-procedure TXmppLink.ReplyError(Tag: TXMLTag; const ErrType, Condition: string);
+procedure TXmppLink.ReplyError(Tag: TXMLTag; const ErrType, Condition: string;
+  const AppXML: string);
 var
   S: string;
 begin
@@ -293,7 +303,7 @@ begin
   if Tag.GetAttribute('from') <> '' then
     S := S + ' to="' + XmlEscape(Tag.GetAttribute('from')) + '"';
   SendRaw(S + '><error type="' + ErrType + '"><' + Condition + ' xmlns="'
-    + STANZAS_NS + '"/></error></iq>');
+    + STANZAS_NS + '"/>' + AppXML + '</error></iq>');
 end;
 
 procedure TXmppLink.HandleIncomingIq(Tag: TXMLTag);
@@ -310,6 +320,7 @@ begin
   end;
   NS := TagNS(Q);
   From := Tag.GetAttribute('from');
+  if Assigned(FOnIq) and FOnIq(Tag) then Exit;      // the provider side (ruiprovider)
   if (Tag.GetAttribute('type') = 'get') and (Q.Name = 'query')
     and (NS = 'http://jabber.org/protocol/disco#info') and (Q.GetAttribute('node') = '') then
   begin
@@ -317,6 +328,7 @@ begin
       + '<identity category="client" type="pc" name="xmpuhi"/>';
     for I := Low(CLIENT_FEATURES) to High(CLIENT_FEATURES) do
       Body := Body + '<feature var="' + CLIENT_FEATURES[I] + '"/>';
+    if Assigned(FOnFeatures) then Body := Body + FOnFeatures(From);
     Reply(Tag, Body + '</query>');
   end
   else if (Tag.GetAttribute('type') = 'get') and (Q.Name = 'ping') and (NS = 'urn:xmpp:ping') then

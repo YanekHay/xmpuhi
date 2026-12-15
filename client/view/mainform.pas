@@ -8,12 +8,14 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Graphics, Dialogs,
-  base64, DOM, xmltag, xmpplink, ruimodel, ruiparser, ruisession, ruiimage, ruirenderer;
+  base64, DOM, xmltag, xmpplink, ruimodel, ruiparser, ruisession, ruiimage, ruirenderer,
+  ruidesign, ruiprovider, designform;
 
 type
   TContact = class
     Bare, Sub, Full: string;     // Full: last available resource
     Probe: Integer;              // 0 unknown, 1 asking, 2 provider, 3 commands only, 4 none
+    HasCmd: Boolean;             // lists XEP-0050 commands
     Nodes: TStringList;
     constructor Create;
     destructor Destroy; override;
@@ -23,7 +25,10 @@ type
   private
     FLink: TXmppLink;
     FJid, FPass: TEdit;
-    FConnect, FCloseUI: TButton;
+    FConnect, FCloseUI, FDesignBtn: TButton;
+    FProvider: TRuiProvider;     // serves the UIs designed here (designform)
+    FDesignJid: string;          // --design=JID: open the designer after login
+    FDesignOpened: Boolean;
     FList: TListBox;
     FHeader: TLabel;
     FHost: TScrollBox;
@@ -47,7 +52,7 @@ type
     FQuitAfter: Integer;
     FEventSent, FOpened: Boolean;
     procedure AutoTick(Sender: TObject);
-    procedure SaveShot(const FileName: string);
+    procedure SaveShot(const FileName: string; AForm: TCustomForm = nil);
     procedure ConnectClick(Sender: TObject);
     procedure CloseUIClick(Sender: TObject);
     procedure ListClick(Sender: TObject);
@@ -83,6 +88,13 @@ type
     procedure CmdListReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
     procedure CmdReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
     procedure Level1Submit;
+    procedure DesignClick(Sender: TObject);
+    function OpenDesigner(const Bare: string): TDesignForm;
+    function FindDesigner(const Bare: string): TDesignForm;
+    function ContactAllowed(const Bare: string): Boolean;
+    procedure ProviderLog(Sender: TObject; const AText: string);
+    procedure ProviderChange(Sender: TObject);
+    procedure ProviderReload(Sender: TObject; const AText: string);
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -123,7 +135,7 @@ end;
 
 function RuiFeatures: TRuiFeatures;
 begin
-  Result := [];                  // no optional widget sets advertised yet
+  Result := [rfCanvas];          // as advertised in CLIENT_FEATURES (xmpplink)
 end;
 
 function ParseTag(Payload: TXMLTag; out D: TXMLDocument): TDOMElement;
@@ -200,7 +212,7 @@ begin
   TopBar.Height := 40;
   TopBar.BevelOuter := bvNone;
   TopBar.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
-  TopBar.ChildSizing.ControlsPerLine := 5;
+  TopBar.ChildSizing.ControlsPerLine := 6;
   TopBar.ChildSizing.LeftRightSpacing := 8;
   TopBar.ChildSizing.TopBottomSpacing := 6;
   TopBar.ChildSizing.HorizontalSpacing := 6;
@@ -226,6 +238,11 @@ begin
   FCloseUI.Caption := 'Close UI';
   FCloseUI.Enabled := False;
   FCloseUI.OnClick := @CloseUIClick;
+  FDesignBtn := TButton.Create(Self);
+  FDesignBtn.Parent := TopBar;
+  FDesignBtn.Caption := 'Design UI for contact...';
+  FDesignBtn.Enabled := False;
+  FDesignBtn.OnClick := @DesignClick;
 
   FStatus := TStatusBar.Create(Self);
   FStatus.Parent := Self;
@@ -286,6 +303,15 @@ begin
   FLink.OnRoster := @LinkRoster;
   FLink.OnPresence := @LinkPresence;
   FLink.OnPush := @LinkPush;
+  FProvider := TRuiProvider.Create(FLink, EnvValue('XMPUHI_DESIGN_DIR',
+    GetAppConfigDir(False) + 'designs'));
+  FProvider.OnAllowed := @ContactAllowed;
+  FProvider.OnLog := @ProviderLog;
+  FProvider.OnChange := @ProviderChange;
+  FProvider.OnReload := @ProviderReload;
+  FLink.OnIq := @FProvider.HandleIq;
+  FLink.OnFeatures := @FProvider.ExtraFeatures;
+  FDesignJid := LowerCase(Application.GetOptionValue('design'));
 
   FOpenJid := LowerCase(Application.GetOptionValue('open'));
   FAutoEvent := Application.GetOptionValue('event');
@@ -309,6 +335,9 @@ destructor TMainForm.Destroy;
 begin
   FRenderer.Free;
   FSession.Free;
+  FLink.OnIq := nil;
+  FLink.OnFeatures := nil;
+  FProvider.Free;
   FLink.Free;
   FContacts.Free;
   FImages.Free;
@@ -365,6 +394,20 @@ begin
     else if (C <> nil) and (C.Full = '') and (FTicks mod 20 = 0) then
       FLink.SendDirectedPresence(C.Bare);
   end;
+  if (FDesignJid <> '') and FLink.LoggedIn and not FDesignOpened
+     and (Contact(FDesignJid, False) <> nil) then
+  begin
+    FDesignOpened := True;
+    FUiTick := FTicks;
+    OpenDesigner(FDesignJid);
+  end;
+  if (FDesignJid <> '') and FDesignOpened and (FShot <> '') and (FTicks - FUiTick >= 12) then
+  begin
+    if FindDesigner(FDesignJid) <> nil then SaveShot(FShot, FindDesigner(FDesignJid));
+    FAuto.Enabled := False;
+    Application.Terminate;
+    Exit;
+  end;
   if (FSession <> nil) and (FUiTick < 0) then FUiTick := FTicks;
   P := Pos(':', FAutoEvent);
   if (FSession <> nil) and (FAutoEvent <> '') and not FEventSent and (FTicks - FUiTick >= 8) then
@@ -394,12 +437,13 @@ begin
   end;
 end;
 
-procedure TMainForm.SaveShot(const FileName: string);
+procedure TMainForm.SaveShot(const FileName: string; AForm: TCustomForm);
 var
   Bmp: TBitmap;
   Png: TPortableNetworkGraphic;
 begin
-  Bmp := GetFormImage;
+  if AForm = nil then AForm := Self;
+  Bmp := AForm.GetFormImage;
   Png := TPortableNetworkGraphic.Create;
   try
     Png.Assign(Bmp);
@@ -415,13 +459,17 @@ procedure TMainForm.LinkLogin(Sender: TObject);
 begin
   FConnect.Enabled := True;
   FConnect.Caption := 'Disconnect';
+  FDesignBtn.Enabled := True;
   Note('info', 'logged in as ' + FLink.OwnJID + ' (TLS, certificate verified)');
+  FProvider.Start;
 end;
 
 procedure TMainForm.LinkLogout(Sender: TObject);
 begin
   FConnect.Enabled := True;
   FConnect.Caption := 'Connect';
+  FDesignBtn.Enabled := False;
+  FProvider.Stop;
   EndSession('');
   FContacts.Clear;
   RefreshList;
@@ -468,6 +516,7 @@ procedure TMainForm.LinkPresence(Sender: TObject; const JID, Info: string);
 var
   C: TContact;
 begin
+  FProvider.Presence(JID, Info);              // a viewer going offline ends its session
   C := Contact(BareJID(JID), False);
   if C = nil then Exit;                       // not in the roster: ignored (SPEC 9.2)
   if Pos('/', JID) = 0 then Exit;
@@ -518,6 +567,7 @@ begin
         if F.GetAttribute('var') = COMMANDS_NS then HasCmd := True;
       end;
     end;
+  C.HasCmd := HasCmd;
   if HasUI then
   begin
     C.Probe := 2;
@@ -543,6 +593,12 @@ begin
     for I := 0 to Payload.ChildTags.Count - 1 do
       if Payload.ChildTags[I].GetAttribute('node') <> '' then
         C.Nodes.Add(Payload.ChildTags[I].GetAttribute('node'));
+  // every xmpuhi client lists the remote-UI feature; only one that offers a
+  // UI to us is a provider (e.g. a contact who designed a UI for us)
+  if C.Nodes.Count = 0 then
+  begin
+    if C.HasCmd then C.Probe := 3 else C.Probe := 4;
+  end;
   RefreshList;
   if FWant = C.Bare then OpenUI(C);
 end;
@@ -610,7 +666,8 @@ begin
     FLink.SendDirectedPresence(C.Bare);
     Exit;
   end;
-  if C.Probe = 0 then Probe(C)
+  // 4 = nothing offered when last asked: ask again, a UI may have been made since
+  if (C.Probe = 0) or (C.Probe = 4) then Probe(C)
   else if C.Probe >= 2 then OpenUI(C);
 end;
 
@@ -1017,6 +1074,78 @@ begin
   Note('info', 'Level 1: submitting ' + FCmdNode);
   FLink.SendIQ(FCmdJid, 'set', '<command xmlns="' + COMMANDS_NS + '" node="' + XmlEscape(FCmdNode)
     + '" sessionid="' + XmlEscape(FCmdSid) + '" action="complete">' + X + '</command>', @CmdReply);
+end;
+
+{ ---- the designer: this client as a provider ---------------------------- }
+
+function TMainForm.FindDesigner(const Bare: string): TDesignForm;
+var
+  I: Integer;
+begin
+  for I := 0 to ComponentCount - 1 do
+    if (Components[I] is TDesignForm) and (TDesignForm(Components[I]).Bare = LowerCase(Bare)) then
+      Exit(TDesignForm(Components[I]));
+  Result := nil;
+end;
+
+function TMainForm.OpenDesigner(const Bare: string): TDesignForm;
+begin
+  Result := FindDesigner(Bare);
+  if Result = nil then
+  begin
+    Result := TDesignForm.CreateFor(Self, FProvider, Bare);
+    Note('info', 'designing a UI for ' + Bare + ': every change is sent live');
+  end;
+  Result.Show;
+  Result.BringToFront;
+end;
+
+procedure TMainForm.DesignClick(Sender: TObject);
+var
+  C: TContact;
+begin
+  if FList.ItemIndex < 0 then
+  begin
+    Note('info', 'pick the contact to design a UI for first');
+    Exit;
+  end;
+  C := TContact(FList.Items.Objects[FList.ItemIndex]);
+  if C.Sub <> 'both' then
+    Note('warn', C.Bare + ' sees the UI only once you are subscribed to each other (both)');
+  OpenDesigner(C.Bare);
+end;
+
+function TMainForm.ContactAllowed(const Bare: string): Boolean;
+var
+  C: TContact;
+begin
+  // SPEC 10.1: mutual subscription; the design itself names the contact
+  C := Contact(Bare, False);
+  Result := (C <> nil) and (C.Sub = 'both');
+end;
+
+procedure TMainForm.ProviderLog(Sender: TObject; const AText: string);
+var
+  I: Integer;
+begin
+  LinkLog(Self, 'provider: ' + AText);
+  for I := 0 to ComponentCount - 1 do
+    if (Components[I] is TDesignForm)
+       and (Pos(TDesignForm(Components[I]).Bare, LowerCase(AText)) > 0) then
+      TDesignForm(Components[I]).Activity(AText);
+end;
+
+procedure TMainForm.ProviderChange(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to ComponentCount - 1 do
+    if Components[I] is TDesignForm then TDesignForm(Components[I]).UpdateViewers;
+end;
+
+procedure TMainForm.ProviderReload(Sender: TObject; const AText: string);
+begin
+  if FindDesigner(AText) <> nil then FindDesigner(AText).Reloaded;
 end;
 
 procedure TMainForm.CloseUIClick(Sender: TObject);

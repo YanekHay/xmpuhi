@@ -19,7 +19,8 @@ What has been built and verified so far, how to check it yourself, and what's ne
 | uxmpp: framing (U5) | **Partly.** Several stanzas per read are handled (fix on `fix/tls-verify`); chunks without `<` are still dropped and the buffer has no cap |
 | Bots (`bots/`) | **Done:** provider framework, thermostat, poll, evil (§7) |
 | Client (`client/`) | **Done for the MUST tier:** login, contacts, Level-2 renderer, events/patches/pushes, Level-1 fallback (§7) |
-| Conformance tests | **All green:** P-01..P-19 on both bots (38), C-01..C-20 (20), 28 unit tests, 6 TLS cases. One command: `bash scripts/run-tests.sh` |
+| Designer (`client/view/designform`, `net/ruiprovider`) | **Done:** the user designs a UI for one contact; the contact sees it and every edit live (§8) |
+| Conformance tests | **All green:** P-01..P-19 on both bots (38), C-01..C-20 (20), D-01..D-07 (7), 37 unit tests, 6 TLS cases. One command: `bash scripts/run-tests.sh` |
 
 ---
 
@@ -312,10 +313,46 @@ Demo screens (scripted runs): the thermostat after "+" (target 21 -> 22 by patch
 
 | Suite | Count | Result |
 |---|---|---|
-| `client/tests/ruitests` (fpcunit, headless) | 28 | pass |
+| `client/tests/ruitests` (fpcunit, headless) | 37 | pass |
 | `tests/provider` P-01..P-19, on thermostat and poll | 38 | pass |
 | `tests/client` C-01..C-20 against `bots.evil` (real client, real server) | 20 | pass (C-18 at unit level: it needs keyboard focus) |
 | `tests/uxmpp/tls_verify_test.sh` | 6 | pass |
 | `tests/uxmpp/login_spike` alice, thermo | 2 | pass |
 
 Run everything: `bash scripts/run-tests.sh`.
+
+---
+
+## 8. Designer: a UI made by hand for one contact (2026-12-15)
+
+The user picks a contact and builds a UI for them in the client. The contact picks the user in their own contact list and sees it, and every edit reaches them while they look at it. Our client is now a provider as well as a viewer.
+
+```mermaid
+sequenceDiagram
+    participant A as alice (designer, provider)
+    participant B as bob (viewer)
+    B->>A: disco#info, disco#items node=remote-ui
+    A-->>B: item node="design" (only for bob)
+    B->>A: get-ui
+    A->>B: disco#info (does bob advertise #canvas?)
+    A-->>B: ui with a canvas (rev 1)
+    Note over A: alice drags a button
+    A--)B: patch: set id=button1 x=200 (rev 2)
+    Note over A: alice adds a slider
+    A--)B: ui (rev 3, struct 3), bob's typed values kept
+    B->>A: event source=button1 name=click + values
+    A-->>B: result (validated as SPEC 10.2); shown in alice's activity log
+```
+
+| Part | What it does |
+|---|---|
+| Protocol | New optional set `#canvas` (SPEC 4.3, 6.2): a fixed-size `canvas`; its children have `x`, `y` and optional `w`, `h`, all patchable. A move or resize is a patch, so the viewer's input elsewhere is kept |
+| `rui/ruidesign` (no LCL) | The design model (8 widget kinds), its `<ui>` XML, the diff of two versions (patch operations, or "structure changed"), loading a saved design, event value checks |
+| `net/ruiprovider` | Disco items and `get-ui` only for the contact the design is for, with mutual subscription (else `forbidden`); waits for the viewer's disco#info and serves `#canvas` only to a viewer that advertises it; sessions bound to the full JID with random ids; events validated in SPEC 10.2 order; close, offline, idle and flood handling; edits merged and pushed at most every 150 ms; designs saved per contact and reloaded when the file changes; Level-1 command with the same fields |
+| `view/designform` | Palette, canvas with drawn previews (a click selects, it never presses), drag to move, corner grip to resize, 4 px grid, arrow keys, Delete; property panel; live viewer count; the viewer's activity |
+| Renderer | `canvas` as a fixed panel, children by `SetBounds`, geometry and title patches; a checkbox's caption follows `text` patches |
+| Main form | "Design UI for contact..." button; a contact that lists no UI for us has no badge (every xmpuhi client lists the remote-UI feature); clicking such a contact asks again, so a UI made meanwhile is found |
+
+Screens checked (scripted runs): the designer with 7 widgets; a second client (as thermo) opening alice's UI, every widget at its designed position.
+
+Not tested automatically: mouse dragging in the designer (no X11 automation tool in WSL); moves are covered by D-03 through the same provider path, and by the `MoveIsPatch` unit test.

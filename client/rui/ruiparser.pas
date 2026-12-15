@@ -20,12 +20,13 @@ const
   MAX_TEXT = 1024;
   MAX_VALUE = 64 * 1024;
   MAX_PATCH_OPS = 200;
+  MAX_CANVAS = 4096;             // canvas size and child positions, in pixels
 
 type
   ERuiReject = class(Exception);
 
   { Optional widget sets the client advertised (SPEC 4.3). }
-  TRuiFeatures = set of (rfTable, rfChart, rfMedia, rfRemoteMedia, rfUpload);
+  TRuiFeatures = set of (rfTable, rfChart, rfMedia, rfRemoteMedia, rfUpload, rfCanvas);
 
 function ParseUI(const XML: string; Features: TRuiFeatures = []): TRuiDoc;
 function ParsePatch(const XML: string; Doc: TRuiDoc): TRuiPatch;
@@ -41,14 +42,16 @@ implementation
 
 const
   COMMON_ATTRS = ',id,visible,enabled,hint,expand,';
-  CONTAINERS = ',window,vbox,hbox,grid,group,tabs,tab,scroll,';
+  CONTAINERS = ',window,vbox,hbox,grid,group,tabs,tab,scroll,canvas,';
+  GEOMETRY = ',x,y,w,h,';         // only on direct children of <canvas>
   DISPLAY = ',label,separator,button,progress,image,link,';
   INPUTS = ',edit,password,textarea,spin,slider,date,time,datetime,checkbox,switch,'
          + 'dropdown,combo,radio,listbox,checklist,jid,jidlist,';
   FIELD_TYPES = ',boolean,fixed,hidden,jid-multi,jid-single,list-multi,list-single,'
               + 'text-multi,text-private,text-single,';
   TEXT_ATTRS = ',text,label,hint,title,alt,placeholder,confirm,';
-  PATCH_ATTRS = ',text,title,label,visible,enabled,hint,style,value,min,max,src,alt,';
+  PATCH_ATTRS = ',text,title,label,visible,enabled,hint,style,value,min,max,src,alt,'
+              + 'x,y,w,h,width,height,';
 
 function InList(const S, List: string): Boolean;
 begin
@@ -255,6 +258,7 @@ begin
     'group', 'tab': Result := ',label,';
     'tabs': Result := ',event,';
     'scroll', 'separator': Result := ',';
+    'canvas': Result := ',width,height,';
     'label': Result := ',text,style,wrap,var,';
     'button': Result := ',text,event,style,confirm,';
     'progress': Result := ',value,min,max,';
@@ -311,7 +315,13 @@ begin
       Ok := (Value = '') or IsNumber(Value);
     'min', 'max', 'step':
       Ok := IsNumber(Value);
+    'x', 'y':
+      Ok := (StrToIntDef(Value, -1) >= 0) and (StrToIntDef(Value, -1) <= MAX_CANVAS);
+    'w', 'h':
+      Ok := (StrToIntDef(Value, -1) >= 1) and (StrToIntDef(Value, -1) <= MAX_CANVAS);
   end;
+  if (Tag = 'canvas') and ((Name = 'width') or (Name = 'height')) then
+    Ok := (StrToIntDef(Value, -1) >= 1) and (StrToIntDef(Value, -1) <= MAX_CANVAS);
   if (Name = 'columns') and (Tag = 'grid') then
     Ok := (StrToIntDef(Value, 0) >= 1) and (StrToIntDef(Value, 0) <= 12);
   if not Ok then
@@ -369,7 +379,8 @@ begin
   if Depth > MAX_DEPTH then raise Reject('layout deeper than 16');
   Inc(Ctx.Widgets);
   if Ctx.Widgets > MAX_WIDGETS then raise Reject('more than 500 widgets');
-  if InList(Tag, ',table,chart,audio,video,file,') then
+  if InList(Tag, ',table,chart,audio,video,file,')
+     or ((Tag = 'canvas') and not (rfCanvas in Ctx.Features)) then
     raise Reject('optional widget <' + Tag + '> was not advertised');
   if not (InList(Tag, CONTAINERS) or InList(Tag, DISPLAY) or InList(Tag, INPUTS)) then
     raise Reject('unknown element <' + Tag + '>');
@@ -387,7 +398,12 @@ begin
       N := U8(E.Attributes[I].NodeName);
       V := U8(E.Attributes[I].NodeValue);
       if (N = 'xmlns') then Continue;
-      if not (InList(N, COMMON_ATTRS) or InList(N, Allowed)) then
+      if InList(N, GEOMETRY) then
+      begin
+        if (AParent = nil) or (AParent.Tag <> 'canvas') then
+          raise Reject(Tag + '/@' + N + ' outside a <canvas>');
+      end
+      else if not (InList(N, COMMON_ATTRS) or InList(N, Allowed)) then
         raise Reject('unknown attribute ' + Tag + '/@' + N);
       if InList(N, TEXT_ATTRS) then CheckText(N, V);
       CheckEnum(Tag, N, V);
@@ -404,6 +420,11 @@ begin
       Result.Attrs.Add(N + #1 + V);
     end;
 
+    if (AParent <> nil) and (AParent.Tag = 'canvas')
+       and not (Result.HasAttr('x') and Result.HasAttr('y')) then
+      raise Reject('<' + Tag + '> in a <canvas> needs x and y');
+    if (Tag = 'canvas') and not (Result.HasAttr('width') and Result.HasAttr('height')) then
+      raise Reject('<canvas> needs width and height');
     if InList(Tag, INPUTS) and not Result.HasAttr('var') then
       raise Reject('<' + Tag + '> needs var');
     if Result.HasAttr('var') then
@@ -604,6 +625,11 @@ begin
             if (Nm = 'id') or (Nm = 'xmlns') then Continue;
             if not InList(Nm, PATCH_ATTRS) then
               raise Reject('patch may not set ' + Nm);
+            if (W <> nil) and InList(Nm, GEOMETRY)
+               and ((W.Parent = nil) or (W.Parent.Tag <> 'canvas')) then
+              raise Reject('patch sets ' + Nm + ' outside a <canvas>');
+            if (W <> nil) and ((Nm = 'width') or (Nm = 'height')) and (W.Tag <> 'canvas') then
+              raise Reject('patch may not set ' + Nm + ' on <' + W.Tag + '>');
             if InList(Nm, TEXT_ATTRS) then CheckText(Nm, V);
             if W <> nil then CheckEnum(W.Tag, Nm, V);
             if (Nm = 'src') and not UriAllowed(V, [], False) then

@@ -107,6 +107,7 @@ The client advertises the core feature plus every **optional widget set** it sup
 | `urn:xmpuhi:remote-ui:0#media` | `audio`, `video` |
 | `urn:xmpuhi:remote-ui:0#remote-media` | `https:` sources for `image`/`audio`/`video` |
 | `urn:xmpuhi:remote-ui:0#upload` | `file` |
+| `urn:xmpuhi:remote-ui:0#canvas` | `canvas` (children placed at fixed positions, section 6.2) |
 
 A provider **MUST NOT** send a widget from an optional set the client didn't advertise. It learns the client's features from caps or a `disco#info` to the client's full JID. A client **MUST** reject a UI that contains an element it doesn't know (section 9.1).
 
@@ -190,6 +191,9 @@ Rules:
 | `group` | `label` | Titled frame | `section` |
 | `tabs` / `tab` | `tab`: `label`. `tabs`: optional `event` | Tabbed pages | `page` |
 | `scroll` | - | One child, scrolls if too large | - |
+| `canvas` | `width`, `height` (1-4096, required) | Fixed-size area. Children are placed at positions, not laid out. Set `#canvas` | - |
+
+**Positions on a `canvas`.** Every direct child of a `canvas` MUST have `x` and `y` (0-4096 px from the canvas's top left) and MAY have `w` and `h` (1-4096 px; without them the widget keeps its natural size). These four attributes are invalid anywhere else. Children may overlap; later ones are drawn on top. A designer that edits a UI live moves or resizes a widget with a patch (section 7.3), so the user's input in other widgets is kept.
 
 ### 6.3 Display widgets (not bound to a field)
 
@@ -347,7 +351,7 @@ Before `get-ui`, the client MUST send a directed presence to the provider's full
 
 | Operation | Effect |
 |---|---|
-| `<set id=".." attr="..."/>` | Change attributes of a widget. Allowed: `text`, `title`, `label`, `visible`, `enabled`, `hint`, `style`, `value`, `min`, `max`, `src`, `alt`. **Not** allowed: `id`, `var`, `event`, `trigger`. |
+| `<set id=".." attr="..."/>` | Change attributes of a widget. Allowed: `text`, `title`, `label`, `visible`, `enabled`, `hint`, `style`, `value`, `min`, `max`, `src`, `alt`; on a `canvas` child also `x`, `y`, `w`, `h`; on a `canvas` also `width`, `height`. **Not** allowed: `id`, `var`, `event`, `trigger`. `id` may name an input by its `var`. |
 | `<set var="..">` + `<value>`s | Replace a field's value(s). For a `chart`, `<set id>` may carry new `<series>` children. |
 | `<options var="..">` | Replace the options of a list field |
 | `<note type="info\|warn\|error">` | Show a short message, e.g. a status bar or toast (naming taken from XEP-0050) |
@@ -458,6 +462,7 @@ Errors use standard RFC 6120 stanza error conditions. Where more detail helps, a
 | `text`/`label`/`hint`/`title` length | <= 1,024 characters |
 | Field value length | <= 64 KiB |
 | Patch operations per patch | <= 200 |
+| `canvas` size and child positions/sizes | <= 4096 px |
 | Images | <= 256 KiB encoded, <= 4096 x 4096 px (checked from the header **before** decoding) |
 
 The whole UI is rejected if it contains any of these:
@@ -565,6 +570,18 @@ Each test has an id. Tests live in `tests/` and are named after these ids.
 | C-19 | Unknown iq → `service-unavailable` |
 | C-20 | UI from a non-roster JID → not requested or rendered |
 
+**Designer tests (D-xx)**: the client as a provider of a UI designed by its user for one contact (`tests/client/test_designer.py`):
+
+| Id | Test |
+|---|---|
+| D-01 | The UI is listed (disco#items) only to the contact it was made for; a stranger sees nothing and gets `forbidden` |
+| D-02 | `get-ui` returns a `canvas` with the designed positions |
+| D-03 | A move becomes a `<patch>` with only the new position; an added widget becomes a new `<ui>` (`struct` = `rev`) |
+| D-04 | Events are validated as in P-05..P-13 (range, options, `bad-event`, `unknown-widget`, `unknown-session`, `stale-ui`, `get`) |
+| D-05 | `close` ends the session |
+| D-06 | A viewer that does not advertise `#canvas` gets `feature-not-implemented` |
+| D-07 | The same fields work as a Level-1 command |
+
 ---
 
 ## Appendix A - Suggested LCL mapping (non-normative)
@@ -576,6 +593,7 @@ Each test has an id. Tests live in `tests/` and are named after these ids.
 | `group` | `TGroupBox` |
 | `tabs` / `tab` | `TPageControl` / `TTabSheet` |
 | `scroll` | `TScrollBox` |
+| `canvas` | `TPanel` without `ChildSizing`, fixed by `Constraints`; children by `SetBounds` |
 | `label` | `TLabel` (`ShowAccelChar := False`, `WordWrap`) |
 | `separator` | `TBevel` |
 | `button` | `TButton` |

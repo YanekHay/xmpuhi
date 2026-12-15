@@ -22,6 +22,7 @@ type
   private
     FHost: TWinControl;
     FWindow: TPanel;
+    FTitle: TLabel;
     FSession: TRuiSession;
     FKeys: TStringList;          // key -> input/display control (Objects)
     FBoxes: TStringList;         // key -> outer control (wrapper with caption)
@@ -36,6 +37,7 @@ type
     function KeyOf(Sender: TObject): string;
     procedure Register(const Key: string; Inner, Outer: TControl);
     procedure ApplyCommon(N: TRuiNode; C, Outer: TControl);
+    procedure ApplyGeometry(N: TRuiNode; Outer: TControl);
     procedure WriteControl(const Key: string);
     procedure WriteNode(N: TRuiNode; C, Outer: TControl);
     procedure ReadControl(const Key: string);
@@ -107,6 +109,7 @@ begin
   FKeys.Clear;
   FBoxes.Clear;
   FAutoBoxes.Clear;
+  FTitle := nil;
   FreeAndNil(FWindow);
   FExtra.Clear;
   FSession := nil;
@@ -143,6 +146,34 @@ begin
   Result.ChildSizing.VerticalSpacing := Sp;
   Result.ChildSizing.EnlargeHorizontal := crsHomogenousChildResize;
   Result.ChildSizing.ShrinkHorizontal := crsHomogenousChildResize;
+end;
+
+procedure TRuiRenderer.ApplyGeometry(N: TRuiNode; Outer: TControl);
+var
+  W, H: Integer;
+begin
+  // SPEC 6.2 #canvas: a fixed-size area, children at x/y with optional w/h
+  if N.Tag = 'canvas' then
+  begin
+    W := StrToIntDef(N.Attr('width'), 100);
+    H := StrToIntDef(N.Attr('height'), 100);
+    // constraints, because the parent box would stretch it to its width
+    Outer.Constraints.MinWidth := 0;
+    Outer.Constraints.MaxWidth := 0;
+    Outer.Constraints.MinHeight := 0;
+    Outer.Constraints.MaxHeight := 0;
+    Outer.SetBounds(Outer.Left, Outer.Top, W, H);
+    Outer.Constraints.MinWidth := W;
+    Outer.Constraints.MaxWidth := W;
+    Outer.Constraints.MinHeight := H;
+    Outer.Constraints.MaxHeight := H;
+  end
+  else if (N.Parent <> nil) and (N.Parent.Tag = 'canvas') then
+  begin
+    if N.HasAttr('w') or N.HasAttr('h') then Outer.AutoSize := False;
+    Outer.SetBounds(StrToIntDef(N.Attr('x'), 0), StrToIntDef(N.Attr('y'), 0),
+      StrToIntDef(N.Attr('w'), Outer.Width), StrToIntDef(N.Attr('h'), Outer.Height));
+  end;
 end;
 
 procedure TRuiRenderer.ApplyCommon(N: TRuiNode; C, Outer: TControl);
@@ -318,6 +349,15 @@ begin
         TGroupBox(Result).ChildSizing.EnlargeHorizontal := crsHomogenousChildResize;
         for I := 0 to N.ChildCount - 1 do Make(N.Child(I), TWinControl(Result));
       end;
+    'canvas':
+      begin
+        Result := TPanel.Create(FWindow);
+        TPanel(Result).Parent := AParent;
+        TPanel(Result).BevelOuter := bvLowered;
+        TPanel(Result).Caption := '';
+        TPanel(Result).AutoSize := False;
+        for I := 0 to N.ChildCount - 1 do Make(N.Child(I), TWinControl(Result));
+      end;
     'scroll':
       begin
         Result := TScrollBox.Create(FWindow);
@@ -433,6 +473,7 @@ begin
     FWindow.ChildSizing.VerticalSpacing := 8;
     FWindow.ChildSizing.EnlargeHorizontal := crsHomogenousChildResize;
     Title := TLabel.Create(FWindow);
+    FTitle := Title;
     Title.Parent := FWindow;
     Title.ShowAccelChar := False;
     Title.Caption := FSession.Doc.Root.Attr('title');
@@ -509,6 +550,7 @@ begin
   FUpdating := True;
   try
     ApplyCommon(N, C, Outer);
+    ApplyGeometry(N, Outer);
     if C is TLabel then
     begin
       if (F <> nil) and (F.FieldType = 'fixed') then TLabel(C).Caption := F.Value
@@ -560,9 +602,15 @@ begin
       else if C is TTrackBar then
         TTrackBar(C).Position := StrToIntDef(F.Value, TTrackBar(C).Min)
       else if C is TCheckBox then
-        TCheckBox(C).Checked := (F.Value = '1') or (F.Value = 'true')
+      begin
+        TCheckBox(C).Caption := PlainCaption(N.Attr('text', F.LabelText));   // text is patchable
+        TCheckBox(C).Checked := (F.Value = '1') or (F.Value = 'true');
+      end
       else if C is TToggleBox then
-        TToggleBox(C).Checked := (F.Value = '1') or (F.Value = 'true')
+      begin
+        TToggleBox(C).Caption := PlainCaption(N.Attr('text', F.LabelText));
+        TToggleBox(C).Checked := (F.Value = '1') or (F.Value = 'true');
+      end
       else if C is TComboBox then
       begin
         TComboBox(C).Items.Assign(F.OptLabels);
@@ -744,6 +792,8 @@ begin
   if FSession = nil then Exit;
   for I := 0 to Keys.Count - 1 do
   begin
+    if (Keys[I] = FSession.Doc.Root.Key) and (FTitle <> nil) then
+      FTitle.Caption := FSession.Doc.Root.Attr('title');
     WriteControl(Keys[I]);
     // a field var may be shown by a widget keyed by its id
     N := FSession.Doc.WidgetByKey(Keys[I]);

@@ -7,7 +7,7 @@ program ruitests;
 
 uses
   Classes, SysUtils, fpcunit, testregistry, consoletestrunner,
-  ruimodel, ruiparser, ruisession, ruiimage;
+  ruimodel, ruiparser, ruisession, ruiimage, ruidesign;
 
 const
   NSA = ' xmlns="urn:xmpuhi:remote-ui:0"';
@@ -82,6 +82,23 @@ type
     procedure DirtyNotFocusedUpdated;
     procedure EventCarriesAllFields;
     procedure EventsOneInFlightAndMerged;
+  end;
+
+  { The designer's canvas (SPEC 6.2 #canvas) and the design model. }
+  TDesignTests = class(TTestCase)
+  private
+    function Sample: TDesign;
+    procedure ExpectReject(const XML, Why: string; Features: TRuiFeatures);
+  published
+    procedure CanvasNeedsFeature;
+    procedure RoundTrip;
+    procedure GeometryOutsideCanvas;
+    procedure CanvasChildNeedsXY;
+    procedure CanvasBounds;
+    procedure MoveIsPatch;
+    procedure AddIsStructure;
+    procedure PatchGeometryOffCanvas;
+    procedure ValueChecks;
   end;
 
   TImageTests = class(TTestCase)
@@ -452,12 +469,233 @@ begin
   AssertTrue(CheckImage('<svg onload="x"/>', W, H, R) = ikNone);
 end;
 
+{ TDesignTests }
+
+function TDesignTests.Sample: TDesign;
+var
+  I: Integer;
+begin
+  Result := TDesign.Create;
+  Result.Title := 'Panel & <co>';
+  for I := Low(DESIGN_KINDS) to High(DESIGN_KINDS) do
+    Result.Add(DESIGN_KINDS[I], 10 + I * 5, 20 + I * 30);
+end;
+
+procedure TDesignTests.ExpectReject(const XML, Why: string; Features: TRuiFeatures);
+var
+  D: TRuiDoc;
+begin
+  try
+    D := ParseUI(XML, Features);
+    D.Free;
+    Fail('accepted, expected rejection: ' + Why);
+  except
+    on E: ERuiReject do
+      AssertTrue('reason "' + E.Message + '" should mention "' + Why + '"',
+        Pos(Why, E.Message) > 0);
+  end;
+end;
+
+procedure TDesignTests.CanvasNeedsFeature;
+var
+  D: TDesign;
+begin
+  D := Sample;
+  try
+    ExpectReject(D.ToXML('design', 'abcdef0123456789', 1, 1, nil),
+      'optional widget <canvas> was not advertised', []);
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.RoundTrip;
+var
+  D, D2: TDesign;
+  Doc: TRuiDoc;
+  X: string;
+begin
+  D := Sample;
+  try
+    D.Find('dropdown1').Value := 'Two';
+    D.Find('textarea1').Value := 'line 1'#10'line 2';
+    X := D.ToXML('design', 'abcdef0123456789', 1, 1, nil);
+    Doc := ParseUI(X, [rfCanvas]);
+    try
+      AssertEquals(8, Doc.Root.Child(0).ChildCount);
+      AssertEquals('Panel & <co>', Doc.Root.Attr('title'));
+      D2 := DesignFromDoc(Doc);
+      try
+        AssertEquals(X, D2.ToXML('design', 'abcdef0123456789', 1, 1, nil));
+      finally
+        D2.Free;
+      end;
+    finally
+      Doc.Free;
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.GeometryOutsideCanvas;
+begin
+  ExpectReject(UI('<vbox><label id="a" text="x" x="1" y="2"/></vbox>'),
+    'outside a <canvas>', [rfCanvas]);
+end;
+
+procedure TDesignTests.CanvasChildNeedsXY;
+begin
+  ExpectReject(UI('<canvas width="100" height="100"><label id="a" text="x"/></canvas>'),
+    'needs x and y', [rfCanvas]);
+  ExpectReject(UI('<canvas><label id="a" text="x" x="1" y="1"/></canvas>'),
+    'needs width and height', [rfCanvas]);
+end;
+
+procedure TDesignTests.CanvasBounds;
+begin
+  ExpectReject(UI('<canvas width="100" height="100"><label id="a" text="x" x="5000" y="1"/></canvas>'),
+    'bad value "5000"', [rfCanvas]);
+  ExpectReject(UI('<canvas width="100" height="100"><label id="a" text="x" x="1" y="1" w="0"/></canvas>'),
+    'bad value "0"', [rfCanvas]);
+  ExpectReject(UI('<canvas width="9999" height="100"><label id="a" text="x" x="1" y="1"/></canvas>'),
+    'bad value "9999"', [rfCanvas]);
+end;
+
+procedure TDesignTests.MoveIsPatch;
+var
+  Old, New: TDesign;
+  Doc: TRuiDoc;
+  S: TRuiSession;
+  P: TRuiPatch;
+  Ops: string;
+  Changed: TStringList;
+begin
+  Old := Sample;
+  New := TDesign.Create;
+  Changed := TStringList.Create;
+  try
+    New.Assign(Old);
+    New.Find('button1').X := 200;
+    New.Find('button1').W := 150;
+    New.Find('slider1').Value := '70';
+    New.Find('checkbox1').Text := 'Lights on';
+    New.Width := 600;
+    AssertTrue('same structure', DesignDiff(Old, New, Ops));
+    AssertTrue(Pos('<set id="button1" x="200" w="150"/>', Ops) > 0);
+    AssertTrue(Pos('<set var="slider1"><value>70</value></set>', Ops) > 0);
+    Doc := ParseUI(Old.ToXML('design', 'abcdef0123456789', 1, 1, nil), [rfCanvas]);
+    S := TRuiSession.Create('alice@localhost/x', Doc);
+    try
+      P := ParsePatch('<patch' + NSA + ' session="abcdef0123456789" rev="2">' + Ops + '</patch>', S.Doc);
+      try
+        AssertTrue(S.ApplyPatch(P, Changed) = raApply);
+      finally
+        P.Free;
+      end;
+      AssertEquals('200', S.Doc.WidgetByKey('button1').Attr('x'));
+      AssertEquals('Lights on', S.Doc.WidgetByKey('checkbox1').Attr('text'));
+      AssertEquals('600', S.Doc.WidgetByKey('canvas').Attr('width'));
+      AssertEquals('70', S.Doc.FieldByVar('slider1').Value);
+    finally
+      S.Free;
+    end;
+  finally
+    Changed.Free;
+    Old.Free;
+    New.Free;
+  end;
+end;
+
+procedure TDesignTests.AddIsStructure;
+var
+  Old, New: TDesign;
+  Ops: string;
+begin
+  Old := Sample;
+  New := TDesign.Create;
+  try
+    New.Assign(Old);
+    New.Add('button', 5, 5);
+    AssertFalse('added widget', DesignDiff(Old, New, Ops));
+    New.Assign(Old);
+    New.Find('dropdown1').Options := 'A,B';
+    AssertFalse('new options', DesignDiff(Old, New, Ops));
+    New.Assign(Old);
+    AssertTrue(DesignDiff(Old, New, Ops));
+    AssertEquals('no change, no ops', '', Ops);
+  finally
+    Old.Free;
+    New.Free;
+  end;
+end;
+
+procedure TDesignTests.PatchGeometryOffCanvas;
+var
+  Doc: TRuiDoc;
+begin
+  Doc := ParseUI(UI(GoodBody));
+  try
+    try
+      ParsePatch('<patch' + NSA + ' session="48ff3e00a1b2c3d4" rev="2"><set id="temp" x="3"/></patch>', Doc).Free;
+      Fail('accepted x outside a canvas');
+    except
+      on E: ERuiReject do AssertTrue(Pos('outside a <canvas>', E.Message) > 0);
+    end;
+    try
+      ParsePatch('<patch' + NSA + ' session="48ff3e00a1b2c3d4" rev="2"><set id="cam" width="3"/></patch>', Doc).Free;
+      Fail('accepted width on an image');
+    except
+      on E: ERuiReject do AssertTrue(Pos('may not set width', E.Message) > 0);
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TDesignTests.ValueChecks;
+var
+  D: TDesign;
+  L: TStringList;
+  V, R: string;
+
+  function Check(const Pairs: array of string): string;
+  var
+    I: Integer;
+  begin
+    L.Clear;
+    for I := 0 to High(Pairs) div 2 do
+      L.Add(Pairs[I * 2] + #1 + Pairs[I * 2 + 1]);
+    if DesignCheckValues(D, L, V, R) then Result := 'ok' else Result := V + ':' + R;
+  end;
+
+begin
+  D := Sample;
+  L := TStringList.Create;
+  L.NameValueSeparator := #1;
+  try
+    AssertEquals('ok', Check(['slider1', '100', 'dropdown1', 'Three', 'checkbox1', '1', 'edit1', 'hi']));
+    AssertEquals('slider1:out-of-range', Check(['slider1', '101']));
+    AssertEquals('slider1:datatype', Check(['slider1', '5.5']));
+    AssertEquals('dropdown1:not-an-option', Check(['dropdown1', 'Four']));
+    AssertEquals('checkbox1:not-boolean', Check(['checkbox1', 'yes']));
+    AssertEquals('button1:unknown-field', Check(['button1', 'x']));
+    AssertEquals('nope:unknown-field', Check(['nope', 'x']));
+    AssertEquals('edit1:duplicate', Check(['edit1', 'a', 'edit1', 'b']));
+    AssertEquals('edit1:too-long', Check(['edit1', StringOfChar('a', EDIT_MAXLEN + 1)]));
+  finally
+    L.Free;
+    D.Free;
+  end;
+end;
+
 var
   App: TTestRunner;
 begin
   RegisterTest(TParserTests);
   RegisterTest(TSessionTests);
   RegisterTest(TImageTests);
+  RegisterTest(TDesignTests);
   DefaultFormat := fPlain;
   DefaultRunAllTests := True;
   App := TTestRunner.Create(nil);
