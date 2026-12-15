@@ -1,16 +1,30 @@
 #!/usr/bin/env bash
-# Build everything and run every test suite. Run inside WSL from the repo root:
+# Build everything and run every test suite (Linux, or Ubuntu under WSL2):
 #   bash scripts/run-tests.sh
-# Needs: setup-wsl.sh done (Prosody running, .env, venv), scripts/seed_roster.py
-# run once, and a display for the client tests (WSLg).
+# Needs: scripts/setup.sh done (Prosody running, .env, venv, contacts), and a
+# display for the client tests (a desktop session; WSLg on Windows).
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$REPO"
-source "$HOME/.venvs/xmpuhi/bin/activate"
-export PYTHONPATH="$REPO"
+cd "$REPO" || exit 2
+VENV="$HOME/.venvs/xmpuhi"
 FAILED=0
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 check() { if [ "$1" -eq 0 ]; then echo "-> OK"; else echo "-> FAILED"; FAILED=1; fi; }
+die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 2; }
+
+# prerequisites: fail with the fix instead of failing every suite
+[ -f "$VENV/bin/activate" ] || die "no Python venv in $VENV: run  bash scripts/setup.sh  first"
+source "$VENV/bin/activate"
+export PYTHONPATH="$REPO"
+python -c 'import slixmpp, pytest, pytest_asyncio' 2>/dev/null \
+  || die "the venv lacks slixmpp/pytest/pytest-asyncio: run  bash scripts/setup.sh  again"
+[ -f "$REPO/.env" ] || die "no .env (test account passwords): run  bash scripts/setup.sh  first"
+command -v lazbuild >/dev/null || die "lazbuild not found: run  bash scripts/setup.sh  first"
+(exec 3<>/dev/tcp/127.0.0.1/5222) 2>/dev/null \
+  || die "Prosody is not running on port 5222: sudo systemctl start prosody  (no systemd: sudo service prosody start)"
+if [ -z "${DISPLAY:-}" ]; then
+  printf '\033[1;33m!! no DISPLAY: the client suites (C-xx, D-xx) will be SKIPPED, not run\033[0m\n'
+fi
 
 step "build: uxmpp login spike, client, client unit tests"
 (cd tests/uxmpp && lazbuild -q --ws=gtk2 login_spike.lpi >/tmp/xb1.log 2>&1); check $?

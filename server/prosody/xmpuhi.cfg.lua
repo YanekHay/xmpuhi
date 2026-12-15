@@ -1,6 +1,6 @@
 -- xmpuhi development host for Prosody (0.12+).
 --
--- Install (inside WSL), see docs/00-getting-started/SETUP.md:
+-- scripts/setup.sh installs it (Linux or WSL). By hand, see docs/00-getting-started/SETUP.md:
 --   sudo cp server/prosody/xmpuhi.cfg.lua /etc/prosody/conf.d/
 --   sudo cp server/certs/localhost.{crt,key} /etc/prosody/certs/
 --   sudo chown root:prosody /etc/prosody/certs/localhost.key
