@@ -12,7 +12,7 @@ What has been built and verified so far, how to check it yourself, and what's ne
 |---|---|
 | Plan and protocol spec | Written: [PLAN.md](../01-plan/PLAN.md), [SPEC.md](../02-spec/SPEC.md) (SPEC draft 0.1, with conformance tests P-01..P-19, C-01..C-20, D-01..D-12, K-01..K-06) |
 | Repository structure | Done: client / bots / tests / server / scripts / vendor skeleton, contribution rules, editor and line-ending settings |
-| Development environment | Done and verified: one script sets up WSL2 Ubuntu with FPC, Lazarus, Prosody (TLS 1.3, local CA), five test accounts and a Python venv |
+| Development environment | Done and verified: one script sets up Debian/Ubuntu (native or under WSL2) with FPC, Lazarus, Prosody (TLS 1.3, local CA), the test accounts, a Python venv and the contacts |
 | uxmpp: build, TLS, login | **Done and merged upstream.** uxmpp builds with Lazarus 4.4 and logs in over **TLS 1.3** (U0, U1, U2, U4; [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) |
 | uxmpp: certificate verification (U3) | **Done** (branch `fix/tls-verify`, offered upstream): certificate chain and hostname checked against the JID's domain, SNI sent, connection dropped on TLS failure. Logs in to nil.am with verification on |
 | uxmpp: stanza API (U6), correct entity (U7) | **Done.** `OnStanza`/`SendStanza`/`NewID`/`BoundJID` in uxmpp; `SendIQ` matched by id and `from`, disco#info, ping, roster pushes and `service-unavailable` in the client's `XmppLink` (§7) |
@@ -26,7 +26,7 @@ What has been built and verified so far, how to check it yourself, and what's ne
 
 ## 2. Development environment
 
-`scripts/setup-wsl.sh` sets everything up in one run. It is idempotent and asks for the sudo password once. Details: [SETUP.md](../00-getting-started/SETUP.md).
+`scripts/setup.sh` sets everything up in one run (it was `setup-wsl.sh`; that name still works). It is idempotent and asks for the sudo password once. Details: [SETUP.md](../00-getting-started/SETUP.md).
 
 | Piece | What the script does |
 |---|---|
@@ -199,7 +199,7 @@ bash tls_verify_test.sh         # 6 cases, prints PASS/FAIL per case
 | 2 | no login and no disconnect within the timeout |
 | 3 | `TXmpp.Create` raised (e.g. built with `nogui`) |
 
-It reads the account password from `.env` (made by `setup-wsl.sh`). It is built with the gtk2 widgetset only because uxmpp still needs an LCL timer; that goes away with U6.
+It reads the account password from `.env` (made by `setup.sh`). It is built with the gtk2 widgetset only because uxmpp still needs an LCL timer; that goes away with U6.
 
 ---
 

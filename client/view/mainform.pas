@@ -151,7 +151,7 @@ var
 begin
   Result := GetEnvironmentVariable(Key);
   if Result <> '' then Exit;
-  // the repo's .env (git-ignored, made by scripts/setup-wsl.sh): local test accounts only
+  // the repo's .env (git-ignored, made by scripts/setup.sh): local test accounts only
   Fn := ExtractFilePath(ExpandFileName(ParamStr(0))) + '../.env';
   Result := Def;
   if not FileExists(Fn) then Exit;

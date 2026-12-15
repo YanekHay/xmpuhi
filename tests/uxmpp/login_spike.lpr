@@ -91,7 +91,7 @@ begin
   if FileExists(Path) then
     Result.LoadFromFile(Path)
   else
-    raise Exception.Create('.env not found - run scripts/setup-wsl.sh first');
+    raise Exception.Create('.env not found - run scripts/setup.sh first');
 end;
 
 var

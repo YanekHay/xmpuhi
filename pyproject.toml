@@ -1,6 +1,9 @@
+# hatchling, not setuptools: an install writes nothing into the checkout (no
+# *.egg-info), so it also works where chmod is refused, e.g. a Windows drive
+# (/mnt/c) under WSL.
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
 
 [project]
 name = "xmpuhi-bots"
@@ -17,8 +20,8 @@ dev = [
     "pytest-asyncio>=0.23",
 ]
 
-[tool.setuptools.packages.find]
-include = ["bots*"]
+[tool.hatch.build.targets.wheel]
+packages = ["bots"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/provider"]
