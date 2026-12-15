@@ -333,6 +333,8 @@ Before `get-ui`, the client MUST send a directed presence to the provider's full
 - Booleans use the XEP-0004 forms `0`/`1`/`false`/`true`.
 - The reply is an iq `result`. It may be empty or contain one `<patch>`, which the client applies like any patch.
 - **One event in flight per session.** The client MUST wait for the reply (or a 30 s timeout) before sending the next event. While waiting, repeated `change` events from the same widget are merged into one, keeping the latest value. This rate-limits the client and keeps events in order.
+- A widget with `trigger="change"` reports while the user types or drags. The client SHOULD leave at least 80 ms between two events, so a fast change stays under the provider's flood limit.
+- **What the provider sees.** Every event carries all field values, and with `trigger="change"` also half-typed text. Users should expect that a provider can follow what they enter in its UI, also before they press a button.
 
 ### 7.3 Patches (value changes)
 
@@ -388,6 +390,8 @@ At any time the provider may send a `<patch>`, or a full `<ui>` for structural c
 XMPP delivers stanzas between two entities in order (RFC 6120 §10.1). That covers iq results and messages, so a gap means something went wrong, e.g. the provider restarted.
 
 **The provider** accepts an event when `event.rev >= struct`, i.e. the client has seen the current structure. Value-only pushes the client hasn't seen yet do **not** invalidate its events. Otherwise it answers `<stale-ui/>`, and the client re-fetches. All submitted values are validated against the *current* field definitions anyway.
+
+**Both sides change a field.** A provider whose own user works in the same UI (the live view of a designed UI) sends its changes as `<set var>`. An event with a `rev` older than that patch still carries the old value of that field: the provider SHOULD keep its own value for that field and accept the rest. When a client fetches the UI again from the same full JID without closing it, the provider SHOULD carry the entered values over to the new session.
 
 **Edits in progress.** A field becomes *dirty* when the user changes it and stays dirty until it's sent in an event. A patch MUST NOT overwrite a dirty field that has keyboard focus. The client keeps the user's text. The next event submits it, and the provider's reply decides.
 
@@ -581,6 +585,12 @@ Each test has an id. Tests live in `tests/` and are named after these ids.
 | D-05 | `close` ends the session |
 | D-06 | A viewer that does not advertise `#canvas` gets `feature-not-implemented` |
 | D-07 | The same fields work as a Level-1 command |
+| D-08 | The live view follows what the contact ticks, types (while typing) and drags; a cleared field shows empty |
+| D-09 | A change made in the live view reaches the contact as `<set var>`; an event sent before seeing it does not undo it |
+| D-10 | The contact's input survives a structural edit |
+| D-11 | ...and a re-fetch, but not a `close` |
+| D-12 | A refused event changes nothing in the live view |
+
 
 ---
 

@@ -99,6 +99,11 @@ type
     procedure AddIsStructure;
     procedure PatchGeometryOffCanvas;
     procedure ValueChecks;
+    procedure InputsReportEveryChange;
+    procedure TextareaKeepsEmptyLines;
+    procedure StaleValuesDropped;
+    procedure SyncInPlace;
+    procedure SyncNeedsSameStructure;
   end;
 
   TImageTests = class(TTestCase)
@@ -685,6 +690,127 @@ begin
     AssertEquals('edit1:too-long', Check(['edit1', StringOfChar('a', EDIT_MAXLEN + 1)]));
   finally
     L.Free;
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.InputsReportEveryChange;
+const
+  INPUT_IDS: array[0..4] of string = ('edit1', 'textarea1', 'slider1', 'checkbox1', 'dropdown1');
+var
+  I: Integer;
+  D: TDesign;
+  Doc: TRuiDoc;
+  K: string;
+begin
+  D := Sample;
+  Doc := ParseUI(D.ToXML('design', 'abcdef0123456789', 1, 1, nil), [rfCanvas]);
+  try
+    for I := 0 to High(INPUT_IDS) do
+    begin
+      K := INPUT_IDS[I];
+      AssertTrue(K + ' present', Doc.WidgetByKey(K) <> nil);
+      AssertEquals(K, 'change', Doc.WidgetByKey(K).Attr('event'));
+      if I <= 2 then AssertEquals(K, 'change', Doc.WidgetByKey(K).Attr('trigger'));
+    end;
+  finally
+    Doc.Free;
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.TextareaKeepsEmptyLines;
+var
+  D: TDesign;
+begin
+  D := Sample;
+  try
+    AssertEquals('<value>a</value><value></value><value>b</value><value></value>',
+      ValueXML(D.Find('textarea1'), 'a'#10#10'b'#10));
+    AssertEquals('<value></value>', ValueXML(D.Find('textarea1'), ''));
+    AssertEquals('<value>a &lt;b&gt;</value>', ValueXML(D.Find('edit1'), 'a <b>'));
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.StaleValuesDropped;
+var
+  D: TDesign;
+  L: TStringList;
+begin
+  D := Sample;
+  L := TStringList.Create;
+  L.NameValueSeparator := #1;
+  try
+    PutValue(L, 'slider1', '90');
+    PutValue(L, 'dropdown1', 'Two');
+    PutValue(L, 'edit1', 'x');
+    PutValue(L, 'edit1', '');             // cleared by the viewer: kept as empty
+    PutValue(L, 'gone', '1');
+    D.Find('slider1').MaxV := 50;
+    D.Find('dropdown1').Options := 'A,B';
+    CleanValues(D, L);
+    AssertEquals(1, L.Count);
+    AssertEquals('', OverlayValue(L, 'edit1', 'default'));
+  finally
+    L.Free;
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.SyncInPlace;
+var
+  D: TDesign;
+  Cur, New: TRuiDoc;
+  Vals, Keys: TStringList;
+begin
+  D := Sample;
+  Vals := TStringList.Create;
+  Vals.NameValueSeparator := #1;
+  Keys := TStringList.Create;
+  Cur := ParseUI(D.ToXML('design', 'abcdef0123456789', 1, 1, nil), [rfCanvas]);
+  PutValue(Vals, 'checkbox1', '1');
+  D.Find('button1').X := 222;
+  D.Find('label1').Visible := False;
+  New := ParseUI(D.ToXML('design', 'abcdef0123456789', 4, 1, Vals), [rfCanvas]);
+  try
+    AssertTrue(SyncDoc(Cur, New, Keys));
+    Keys.Sort;
+    AssertEquals('button1,checkbox1,label1', Keys.CommaText);
+    AssertEquals('1', Cur.FieldByVar('checkbox1').Value);
+    AssertEquals('222', Cur.WidgetByKey('button1').Attr('x'));
+    AssertEquals('false', Cur.WidgetByKey('label1').Attr('visible'));
+    AssertEquals(4, Cur.Rev);
+    Keys.Clear;
+    AssertTrue(SyncDoc(Cur, New, Keys));
+    AssertEquals('nothing new', 0, Keys.Count);
+  finally
+    New.Free;
+    Cur.Free;
+    Keys.Free;
+    Vals.Free;
+    D.Free;
+  end;
+end;
+
+procedure TDesignTests.SyncNeedsSameStructure;
+var
+  D: TDesign;
+  Cur, New: TRuiDoc;
+  Keys: TStringList;
+begin
+  D := Sample;
+  Keys := TStringList.Create;
+  Cur := ParseUI(D.ToXML('design', 'abcdef0123456789', 1, 1, nil), [rfCanvas]);
+  D.Add('button', 5, 5);
+  New := ParseUI(D.ToXML('design', 'abcdef0123456789', 2, 2, nil), [rfCanvas]);
+  try
+    AssertFalse(SyncDoc(Cur, New, Keys));
+  finally
+    New.Free;
+    Cur.Free;
+    Keys.Free;
     D.Free;
   end;
 end;

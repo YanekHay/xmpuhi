@@ -58,11 +58,13 @@ type
     FTextEd, FValueEd, FOptionsEd: TEdit;
     FXs, FYs, FWs, FHs, FMinS, FMaxS: TSpinEdit;
     FEnabledCb, FVisibleCb: TCheckBox;
-    FDeleteBtn: TButton;
+    FDeleteBtn, FLiveBtn: TButton;
+    FOnLiveView: TNotifyEvent;
     function AddRow(AParent: TWinControl; const ACaption: string; C: TControl): TControl;
     function NewSpin(AParent: TWinControl; const ACaption: string; AMin, AMax: Integer): TSpinEdit;
     procedure PaletteClick(Sender: TObject);
     procedure DeleteClick(Sender: TObject);
+    procedure LiveClick(Sender: TObject);
     procedure SurfaceDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure FrameChange(Sender: TObject);
     procedure PropChange(Sender: TObject);
@@ -82,6 +84,8 @@ type
     { The design was replaced (file edited by hand): the proxies' items are gone. }
     procedure Reloaded;
     property Bare: string read FBare;
+    { "Open live view" pressed (Sender = this form). }
+    property OnLiveView: TNotifyEvent read FOnLiveView write FOnLiveView;
   end;
 
 implementation
@@ -344,10 +348,18 @@ begin
   FViewers.BorderSpacing.Around := 8;
   FViewers.Font.Style := [fsBold];
 
+  FLiveBtn := TButton.Create(Self);
+  FLiveBtn.Parent := Props;
+  FLiveBtn.Align := alTop;
+  FLiveBtn.Top := 30;
+  FLiveBtn.BorderSpacing.Around := 8;
+  FLiveBtn.Caption := 'Open live view';
+  FLiveBtn.OnClick := @LiveClick;
+
   Frame := TPanel.Create(Self);
   Frame.Parent := Props;
   Frame.Align := alTop;
-  Frame.Top := 40;
+  Frame.Top := 80;
   Frame.AutoSize := True;
   Frame.BevelOuter := bvNone;
   Frame.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
@@ -365,7 +377,7 @@ begin
   Sel := TPanel.Create(Self);
   Sel.Parent := Props;
   Sel.Align := alTop;
-  Sel.Top := 200;
+  Sel.Top := 240;
   Sel.AutoSize := True;
   Sel.BevelOuter := bvNone;
   Sel.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
@@ -586,6 +598,11 @@ begin
   FSel := nil;
   Rebuild;
   Edited;
+end;
+
+procedure TDesignForm.LiveClick(Sender: TObject);
+begin
+  if Assigned(FOnLiveView) then FOnLiveView(Self);
 end;
 
 procedure TDesignForm.SurfaceDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;

@@ -9,7 +9,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Graphics, Dialogs,
   base64, DOM, xmltag, xmpplink, ruimodel, ruiparser, ruisession, ruiimage, ruirenderer,
-  ruidesign, ruiprovider, designform;
+  ruidesign, ruiprovider, designform, liveform;
 
 type
   TContact = class
@@ -25,7 +25,11 @@ type
   private
     FLink: TXmppLink;
     FJid, FPass: TEdit;
-    FConnect, FCloseUI, FDesignBtn: TButton;
+    FConnect, FCloseUI, FDesignBtn, FLiveBtn: TButton;
+    FPace: TTimer;               // spaces out events while the user types or drags
+    FLastEvent: QWord;
+    FLiveJid, FLiveSet: string;   // --live, --live-set
+    FLiveTick: Integer;
     FProvider: TRuiProvider;     // serves the UIs designed here (designform)
     FDesignJid: string;          // --design=JID: open the designer after login
     FDesignOpened: Boolean;
@@ -95,6 +99,12 @@ type
     procedure ProviderLog(Sender: TObject; const AText: string);
     procedure ProviderChange(Sender: TObject);
     procedure ProviderReload(Sender: TObject; const AText: string);
+    procedure ProviderLive(Sender: TObject; const AText: string);
+    procedure LiveClick(Sender: TObject);
+    function FindLive(const Bare: string): TLiveForm;
+    procedure OpenLive(const Bare: string);
+    procedure PaceTick(Sender: TObject);
+    function Selected: TContact;
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -110,6 +120,7 @@ const
   DISCO_INFO = 'http://jabber.org/protocol/disco#info';
   DISCO_ITEMS = 'http://jabber.org/protocol/disco#items';
   COMMANDS_NS = 'http://jabber.org/protocol/commands';
+  EVENT_GAP_MS = 80;             // well under a provider's flood limit (20 per second)
 
 { helpers }
 
@@ -195,7 +206,7 @@ var
 begin
   inherited CreateNew(TheOwner);
   Caption := 'xmpuhi';
-  Width := 900;
+  Width := 1040;
   Height := 640;
   Position := poScreenCenter;
   FContacts := TStringList.Create;
@@ -212,7 +223,7 @@ begin
   TopBar.Height := 40;
   TopBar.BevelOuter := bvNone;
   TopBar.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
-  TopBar.ChildSizing.ControlsPerLine := 6;
+  TopBar.ChildSizing.ControlsPerLine := 7;
   TopBar.ChildSizing.LeftRightSpacing := 8;
   TopBar.ChildSizing.TopBottomSpacing := 6;
   TopBar.ChildSizing.HorizontalSpacing := 6;
@@ -221,12 +232,12 @@ begin
   L.Caption := 'JID';
   FJid := TEdit.Create(Self);
   FJid.Parent := TopBar;
-  FJid.Width := 220;
+  FJid.Constraints.MinWidth := 190;
   FJid.Text := GetEnvironmentVariable('XMPUHI_JID');
   if FJid.Text = '' then FJid.Text := 'alice@localhost';
   FPass := TEdit.Create(Self);
   FPass.Parent := TopBar;
-  FPass.Width := 160;
+  FPass.Constraints.MinWidth := 130;
   FPass.PasswordChar := '*';
   FPass.TextHint := 'password';
   FConnect := TButton.Create(Self);
@@ -243,6 +254,13 @@ begin
   FDesignBtn.Caption := 'Design UI for contact...';
   FDesignBtn.Enabled := False;
   FDesignBtn.OnClick := @DesignClick;
+  FLiveBtn := TButton.Create(Self);
+  FLiveBtn.Parent := TopBar;
+  FLiveBtn.Caption := 'Live view';
+  FLiveBtn.Hint := 'See and use the UI you designed as the contact has it open now';
+  FLiveBtn.ShowHint := True;
+  FLiveBtn.Enabled := False;
+  FLiveBtn.OnClick := @LiveClick;
 
   FStatus := TStatusBar.Create(Self);
   FStatus.Parent := Self;
@@ -267,6 +285,11 @@ begin
   L.Align := alTop;
   L.Caption := ' Contacts';
   L.Font.Style := [fsBold];
+  FPace := TTimer.Create(Self);
+  FPace.Enabled := False;
+  FPace.Interval := EVENT_GAP_MS;
+  FPace.OnTimer := @PaceTick;
+
   FList := TListBox.Create(Self);
   FList.Parent := LeftBar;
   FList.Align := alClient;
@@ -309,9 +332,13 @@ begin
   FProvider.OnLog := @ProviderLog;
   FProvider.OnChange := @ProviderChange;
   FProvider.OnReload := @ProviderReload;
+  FProvider.OnLive := @ProviderLive;
   FLink.OnIq := @FProvider.HandleIq;
   FLink.OnFeatures := @FProvider.ExtraFeatures;
   FDesignJid := LowerCase(Application.GetOptionValue('design'));
+  FLiveJid := LowerCase(Application.GetOptionValue('live'));
+  FLiveSet := Application.GetOptionValue('live-set');
+  FLiveTick := -1;
 
   FOpenJid := LowerCase(Application.GetOptionValue('open'));
   FAutoEvent := Application.GetOptionValue('event');
@@ -332,7 +359,12 @@ begin
 end;
 
 destructor TMainForm.Destroy;
+var
+  I: Integer;
 begin
+  // these use FProvider until they are gone
+  for I := ComponentCount - 1 downto 0 do
+    if (Components[I] is TLiveForm) or (Components[I] is TDesignForm) then Components[I].Free;
   FRenderer.Free;
   FSession.Free;
   FLink.OnIq := nil;
@@ -408,6 +440,26 @@ begin
     Application.Terminate;
     Exit;
   end;
+  if (FLiveJid <> '') and FLink.LoggedIn and (FProvider.ViewerCount(FLiveJid) > 0) then
+  begin
+    if FLiveTick < 0 then
+    begin
+      FLiveTick := FTicks;
+      OpenLive(FLiveJid);
+      ProviderLive(Self, FLiveJid);          // log what it shows
+    end;
+    P := Pos(':', FLiveSet);
+    if (P > 0) and (FTicks - FLiveTick >= 8) and (FindLive(FLiveJid) <> nil) then
+    begin
+      FindLive(FLiveJid).SetField(Copy(FLiveSet, 1, P - 1), Copy(FLiveSet, P + 1, MaxInt));
+      FLiveSet := '';
+    end;
+    if (FShot <> '') and (FTicks - FLiveTick >= 20) and (FindLive(FLiveJid) <> nil) then
+    begin
+      SaveShot(FShot, FindLive(FLiveJid));
+      FShot := '';
+    end;
+  end;
   if (FSession <> nil) and (FUiTick < 0) then FUiTick := FTicks;
   P := Pos(':', FAutoEvent);
   if (FSession <> nil) and (FAutoEvent <> '') and not FEventSent and (FTicks - FUiTick >= 8) then
@@ -462,6 +514,7 @@ begin
   FConnect.Enabled := True;
   FConnect.Caption := 'Disconnect';
   FDesignBtn.Enabled := True;
+  FLiveBtn.Enabled := True;
   Note('info', 'logged in as ' + FLink.OwnJID + ' (TLS, certificate verified)');
   FProvider.Start;
 end;
@@ -471,6 +524,7 @@ begin
   FConnect.Enabled := True;
   FConnect.Caption := 'Connect';
   FDesignBtn.Enabled := False;
+  FLiveBtn.Enabled := False;
   FProvider.Stop;
   EndSession('');
   FContacts.Clear;
@@ -771,10 +825,23 @@ procedure TMainForm.SendNextEvent;
 var
   X: string;
 begin
-  if FSession = nil then Exit;
+  if (FSession = nil) or FPace.Enabled then Exit;
+  // typing or dragging: later values replace the waiting one (SPEC 7.2)
+  if GetTickCount64 - FLastEvent < EVENT_GAP_MS then
+  begin
+    FPace.Enabled := True;
+    Exit;
+  end;
   X := FSession.NextEventXML;
+  if X <> '' then FLastEvent := GetTickCount64;
   if X <> '' then
     FLink.SendIQ(FSession.Provider, 'set', X, @EventReply, FSession, 30);
+end;
+
+procedure TMainForm.PaceTick(Sender: TObject);
+begin
+  FPace.Enabled := False;
+  SendNextEvent;
 end;
 
 procedure TMainForm.EventReply(Sender: TObject; const IqType, From: string;
@@ -1096,6 +1163,7 @@ begin
   if Result = nil then
   begin
     Result := TDesignForm.CreateFor(Self, FProvider, Bare);
+    Result.OnLiveView := @LiveClick;
     Note('info', 'designing a UI for ' + Bare + ': every change is sent live');
   end;
   Result.Show;
@@ -1134,7 +1202,10 @@ begin
   for I := 0 to ComponentCount - 1 do
     if (Components[I] is TDesignForm)
        and (Pos(TDesignForm(Components[I]).Bare, LowerCase(AText)) > 0) then
-      TDesignForm(Components[I]).Activity(AText);
+      TDesignForm(Components[I]).Activity(AText)
+    else if (Components[I] is TLiveForm)
+       and (Pos(TLiveForm(Components[I]).Bare, LowerCase(AText)) > 0) then
+      TLiveForm(Components[I]).Activity(AText);
 end;
 
 procedure TMainForm.ProviderChange(Sender: TObject);
@@ -1142,7 +1213,64 @@ var
   I: Integer;
 begin
   for I := 0 to ComponentCount - 1 do
-    if Components[I] is TDesignForm then TDesignForm(Components[I]).UpdateViewers;
+    if Components[I] is TDesignForm then TDesignForm(Components[I]).UpdateViewers
+    else if Components[I] is TLiveForm then TLiveForm(Components[I]).UpdateView;
+end;
+
+{ ---- the live view of a UI designed here --------------------------------- }
+
+function TMainForm.FindLive(const Bare: string): TLiveForm;
+var
+  I: Integer;
+begin
+  for I := 0 to ComponentCount - 1 do
+    if (Components[I] is TLiveForm) and (TLiveForm(Components[I]).Bare = LowerCase(Bare)) then
+      Exit(TLiveForm(Components[I]));
+  Result := nil;
+end;
+
+procedure TMainForm.OpenLive(const Bare: string);
+var
+  F: TLiveForm;
+begin
+  F := FindLive(Bare);
+  if F = nil then F := TLiveForm.CreateFor(Self, FProvider, Bare);
+  F.Show;
+  F.BringToFront;
+end;
+
+procedure TMainForm.LiveClick(Sender: TObject);
+var
+  C: TContact;
+begin
+  if Sender is TDesignForm then
+  begin
+    OpenLive(TDesignForm(Sender).Bare);
+    Exit;
+  end;
+  C := Selected;
+  if C = nil then Exit;
+  if FProvider.DesignFor(C.Bare, False) = nil then
+    Note('info', 'you have not designed a UI for ' + C.Bare + ' yet')
+  else
+    OpenLive(C.Bare);
+end;
+
+procedure TMainForm.ProviderLive(Sender: TObject; const AText: string);
+var
+  F: TLiveForm;
+begin
+  F := FindLive(AText);
+  if F = nil then Exit;
+  F.UpdateView;
+  if FLiveJid <> '' then LinkLog(Self, 'live view:' + F.StateText);   // scripted runs
+end;
+
+function TMainForm.Selected: TContact;
+begin
+  Result := nil;
+  if FList.ItemIndex < 0 then Note('info', 'pick a contact first')
+  else Result := TContact(FList.Items.Objects[FList.ItemIndex]);
 end;
 
 procedure TMainForm.ProviderReload(Sender: TObject; const AText: string);

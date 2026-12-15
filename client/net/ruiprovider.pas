@@ -13,6 +13,10 @@
     30 minute idle timeout, ended on unavailable presence.
   - Edits are merged and pushed at most every 150 ms: a <patch> when only
     positions, sizes, texts, states or values changed, else a new <ui>.
+  - The state of every open session is kept (what the viewer typed, ticked,
+    dragged), so the designer can open it live (liveform) and work in it too:
+    SetValue changes a field on the viewer's screen. When both change the same
+    field, an event the viewer sent before seeing our change does not undo it.
   - Level 1 (XEP-0050): the same fields as an ad-hoc command. }
 unit ruiprovider;
 
@@ -31,7 +35,10 @@ type
     Full, Bare, Id: string;
     Rev, Struct: Integer;
     Sent: TDesign;               // what the viewer has now
-    Values: TStringList;         // the viewer's last submitted values (var #1 value)
+    Values: TStringList;         // current field values, where not the design's (var #1 value)
+    Pend: TStringList;           // vars set on our side, pushed on the next tick
+    SetRev: TStringList;         // var #1 rev of our last push of its value
+    NoteText: string;            // <note> to add to the next patch
     LastUsed: TDateTime;
     EvStart: TDateTime;
     EvCount: Integer;
@@ -54,10 +61,11 @@ type
     FTick: Integer;
     FOnLog: TTextEvent;
     FOnChange: TNotifyEvent;
-    FOnReload: TTextEvent;
+    FOnReload, FOnLive: TTextEvent;
     FAllowed: TAllowQuery;
     procedure Log(const S: string);
     procedure Notify;
+    procedure Live(const Bare: string);
     procedure DoTimer(Sender: TObject);
     procedure Flush;
     procedure WatchFiles;
@@ -74,6 +82,7 @@ type
     procedure HandleEvent(Tag: TXMLTag; E: TDOMElement);
     procedure HandleClose(Tag: TXMLTag; E: TDOMElement);
     procedure HandleCommand(Tag: TXMLTag; E: TDOMElement);
+    function FlushSession(S: TServeSession): Boolean;
     function ReadSubmit(E: TDOMElement; Into: TStrings): Boolean;
     function DescribeValues(Values: TStrings): string;
   public
@@ -89,11 +98,24 @@ type
     function HandleIq(Tag: TXMLTag): Boolean;
     procedure Presence(const Full, Typ: string);
     function ViewerCount(const Bare: string): Integer;
+    { End Bare's sessions (contact removed, subscription gone). The design stays. }
+    procedure Revoke(const Bare: string);
+    { Open sessions of Bare, oldest first: full JIDs. }
+    procedure ListSessions(const Bare: string; Into: TStrings);
+    function SessionOf(const Full: string): TServeSession;
+    { The session as the viewer sees it now (<ui> XML). }
+    function SessionXML(S: TServeSession): string;
+    { Change a field in the viewer's open UI. False: not a valid value. }
+    function SetValue(S: TServeSession; const AVar, AValue: string): Boolean;
+    { Tell the viewer that a button was pressed on our side. }
+    procedure Press(S: TServeSession; const Id: string);
     function ExtraFeatures(const From: string): string;
     property OnLog: TTextEvent read FOnLog write FOnLog;
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
     { A design was replaced from disk (Text = bare JID): its editor must rebuild. }
     property OnReload: TTextEvent read FOnReload write FOnReload;
+    { The state of a session of Text (bare JID) changed, or one opened or closed. }
+    property OnLive: TTextEvent read FOnLive write FOnLive;
     property OnAllowed: TAllowQuery read FAllowed write FAllowed;
   end;
 
@@ -177,6 +199,9 @@ begin
   Sent := TDesign.Create;
   Values := TStringList.Create;
   Values.NameValueSeparator := #1;
+  Pend := TStringList.Create;
+  SetRev := TStringList.Create;
+  SetRev.NameValueSeparator := #1;
   LastUsed := Now;
   EvStart := Now;
 end;
@@ -185,6 +210,8 @@ destructor TServeSession.Destroy;
 begin
   Sent.Free;
   Values.Free;
+  Pend.Free;
+  SetRev.Free;
   inherited;
 end;
 
@@ -236,6 +263,11 @@ end;
 procedure TRuiProvider.Notify;
 begin
   if Assigned(FOnChange) then FOnChange(Self);
+end;
+
+procedure TRuiProvider.Live(const Bare: string);
+begin
+  if Assigned(FOnLive) then FOnLive(Self, Bare);
 end;
 
 function TRuiProvider.FileFor(const Bare: string): string;
@@ -294,11 +326,13 @@ begin
   end;
 end;
 
-procedure TRuiProvider.RemoveDesign(const Bare: string);
+procedure TRuiProvider.Revoke(const Bare: string);
 var
   I: Integer;
   S: TServeSession;
+  Any: Boolean;
 begin
+  Any := False;
   for I := FSessions.Count - 1 downto 0 do
   begin
     S := TServeSession(FSessions[I]);
@@ -306,8 +340,19 @@ begin
     begin
       Push(S, '<closed xmlns="' + RUI_NS + '" session="' + S.Id + '" reason="revoked"/>');
       FSessions.Delete(I);
+      Any := True;
     end;
   end;
+  if not Any then Exit;
+  Log('ended the open UI of ' + LowerCase(Bare));
+  Notify;
+end;
+
+procedure TRuiProvider.RemoveDesign(const Bare: string);
+var
+  I: Integer;
+begin
+  Revoke(Bare);
   I := FDesigns.IndexOf(LowerCase(Bare));
   if I >= 0 then FDesigns.Delete(I);
   DeleteFile(FileFor(Bare));
@@ -330,6 +375,63 @@ begin
   Result := 0;
   for I := 0 to FSessions.Count - 1 do
     if TServeSession(FSessions[I]).Bare = LowerCase(Bare) then Inc(Result);
+end;
+
+procedure TRuiProvider.ListSessions(const Bare: string; Into: TStrings);
+var
+  I: Integer;
+begin
+  Into.Clear;
+  for I := 0 to FSessions.Count - 1 do
+    if TServeSession(FSessions[I]).Bare = LowerCase(Bare) then
+      Into.Add(TServeSession(FSessions[I]).Full);
+end;
+
+function TRuiProvider.SessionOf(const Full: string): TServeSession;
+var
+  I: Integer;
+begin
+  for I := 0 to FSessions.Count - 1 do
+    if TServeSession(FSessions[I]).Full = Full then Exit(TServeSession(FSessions[I]));
+  Result := nil;
+end;
+
+function TRuiProvider.SessionXML(S: TServeSession): string;
+begin
+  Result := S.Sent.ToXML(DESIGN_NODE, S.Id, S.Rev, S.Struct, S.Values);
+end;
+
+function TRuiProvider.SetValue(S: TServeSession; const AVar, AValue: string): Boolean;
+var
+  One: TStringList;
+  BadVar, Reason: string;
+begin
+  One := TStringList.Create;
+  One.NameValueSeparator := #1;
+  try
+    One.Add(AVar + #1 + AValue);
+    Result := DesignCheckValues(S.Sent, One, BadVar, Reason);
+  finally
+    One.Free;
+  end;
+  if Result then
+  begin
+    PutValue(S.Values, AVar, AValue);
+    if S.Pend.IndexOf(AVar) < 0 then S.Pend.Add(AVar);
+    S.LastUsed := Now;
+  end;
+  Live(S.Bare);
+end;
+
+procedure TRuiProvider.Press(S: TServeSession; const Id: string);
+var
+  It: TDesignItem;
+begin
+  It := S.Sent.Find(Id);
+  if It = nil then Exit;
+  S.NoteText := BareJID(FLink.OwnJID) + ' pressed "' + It.Text + '"';
+  S.LastUsed := Now;
+  Log('you pressed ' + Id + ' in the UI of ' + S.Bare);
 end;
 
 function TRuiProvider.Allowed(const From: string): Boolean;
@@ -381,46 +483,80 @@ end;
 
 procedure TRuiProvider.Flush;
 var
-  I, J: Integer;
-  S: TServeSession;
-  D: TDesign;
-  Ops: string;
-  It, Old: TDesignItem;
+  I: Integer;
+  Done: TStringList;
 begin
   for I := 0 to FToSave.Count - 1 do Save(FToSave[I]);
   FToSave.Clear;
-  if FDirty.Count = 0 then Exit;
-  for I := 0 to FSessions.Count - 1 do
+  Done := TStringList.Create;
+  try
+    for I := 0 to FSessions.Count - 1 do
+      if FlushSession(TServeSession(FSessions[I])) then
+        Done.Add(TServeSession(FSessions[I]).Bare);
+    FDirty.Clear;
+    for I := 0 to Done.Count - 1 do Live(Done[I]);   // after the loop: it calls back
+  finally
+    Done.Free;
+  end;
+end;
+
+{ One push with everything that changed since the last tick. True if sent. }
+function TRuiProvider.FlushSession(S: TServeSession): Boolean;
+var
+  I: Integer;
+  D: TDesign;
+  Ops: string;
+  It, Old: TDesignItem;
+  Dirty: Boolean;
+begin
+  Result := False;
+  Dirty := FDirty.IndexOf(S.Bare) >= 0;
+  if not Dirty and (S.Pend.Count = 0) and (S.NoteText = '') then Exit;
+  D := DesignFor(S.Bare, False);
+  if D = nil then Exit;
+  Ops := '';
+  if Dirty then
   begin
-    S := TServeSession(FSessions[I]);
-    if FDirty.IndexOf(S.Bare) < 0 then Continue;
-    D := DesignFor(S.Bare, False);
-    if D = nil then Continue;
     // a value the designer set wins over what the viewer typed earlier
-    for J := 0 to D.Count - 1 do
+    for I := 0 to D.Count - 1 do
     begin
-      It := D.Item(J);
+      It := D.Item(I);
       Old := S.Sent.Find(It.Id);
-      if (Old <> nil) and (Old.Value <> It.Value) and (S.Values.IndexOfName(It.Id) >= 0) then
+      if (Old = nil) or (Old.Value = It.Value) or not It.IsInput then Continue;
+      if S.Values.IndexOfName(It.Id) >= 0 then
         S.Values.Delete(S.Values.IndexOfName(It.Id));
+      PutValue(S.SetRev, It.Id, IntToStr(S.Rev + 1));
     end;
-    if DesignDiff(S.Sent, D, Ops) then
-    begin
-      if Ops = '' then Continue;
-      Inc(S.Rev);
-      Push(S, '<patch xmlns="' + RUI_NS + '" session="' + S.Id + '" rev="' + IntToStr(S.Rev)
-        + '">' + Ops + '</patch>');
-    end
-    else
+    CleanValues(D, S.Values);
+    if not DesignDiff(S.Sent, D, Ops) then
     begin
       Inc(S.Rev);
       S.Struct := S.Rev;
-      // values the viewer submitted survive a structural change
-      Push(S, D.ToXML(DESIGN_NODE, S.Id, S.Rev, S.Struct, S.Values));
+      S.Sent.Assign(D);
+      S.Pend.Clear;
+      // what the viewer entered survives a structural change
+      Push(S, SessionXML(S));
+      Exit(True);
     end;
     S.Sent.Assign(D);
   end;
-  FDirty.Clear;
+  for I := 0 to S.Pend.Count - 1 do
+  begin
+    It := S.Sent.Find(S.Pend[I]);
+    if (It = nil) or (S.Values.IndexOfName(It.Id) < 0) then Continue;
+    Ops := Ops + '<set var="' + XmlEscape(It.Id) + '">'
+      + ValueXML(It, OverlayValue(S.Values, It.Id, '')) + '</set>';
+    PutValue(S.SetRev, It.Id, IntToStr(S.Rev + 1));
+  end;
+  S.Pend.Clear;
+  if S.NoteText <> '' then
+    Ops := Ops + '<note type="info">' + XmlEscape(S.NoteText) + '</note>';
+  S.NoteText := '';
+  if Ops = '' then Exit;
+  Inc(S.Rev);
+  Push(S, '<patch xmlns="' + RUI_NS + '" session="' + S.Id + '" rev="' + IntToStr(S.Rev)
+    + '">' + Ops + '</patch>');
+  Result := True;
 end;
 
 procedure TRuiProvider.WatchFiles;
@@ -629,15 +765,23 @@ var
   S: TServeSession;
   D: TDesign;
   Bare: string;
+  Kept: TStringList;
 begin
   Bare := LowerCase(BareJID(Full));
   D := DesignFor(Bare, False);
   if D = nil then Exit;
-  // SPEC 7.1: a new get-ui from the same full JID replaces its session
+  Kept := TStringList.Create;
+  // SPEC 7.1: a new get-ui from the same full JID replaces its session. The
+  // values go over: a viewer that re-fetches a stale UI must not lose its input
   for I := FSessions.Count - 1 downto 0 do
-    if TServeSession(FSessions[I]).Full = Full then FSessions.Delete(I);
+    if TServeSession(FSessions[I]).Full = Full then
+    begin
+      Kept.Assign(TServeSession(FSessions[I]).Values);
+      FSessions.Delete(I);
+    end;
   if ViewerCount(Bare) >= MAX_SESSIONS_PER_JID then
   begin
+    Kept.Free;
     FLink.SendRaw('<iq type="error" id="' + XmlEscape(IqId) + '" to="' + XmlEscape(Full)
       + '"><error type="wait"><resource-constraint xmlns="' + STANZAS_NS + '"/></error></iq>');
     Exit;
@@ -649,9 +793,12 @@ begin
   S.Rev := 1;
   S.Struct := 1;
   S.Sent.Assign(D);
+  for I := 0 to Kept.Count - 1 do S.Values.Add(Kept[I]);
+  Kept.Free;
+  CleanValues(D, S.Values);
   FSessions.Add(S);
   FLink.SendRaw('<iq type="result" id="' + XmlEscape(IqId) + '" to="' + XmlEscape(Full) + '">'
-    + D.ToXML(DESIGN_NODE, S.Id, S.Rev, S.Struct, nil) + '</iq>');
+    + SessionXML(S) + '</iq>');
   Log(Full + ' opened the UI');
   Notify;
 end;
@@ -713,7 +860,7 @@ var
   From, Source, Name, BadVar, Reason: string;
   It: TDesignItem;
   Vals: TStringList;
-  I: Integer;
+  I, EvRev: Integer;
 begin
   From := Tag.GetAttribute('from');
   S := Find(U8(E.GetAttribute('session')));
@@ -743,7 +890,8 @@ begin
     FLink.ReplyError(Tag, 'wait', 'resource-constraint');
     Exit;
   end;
-  if StrToIntDef(U8(E.GetAttribute('rev')), 0) < S.Struct then
+  EvRev := StrToIntDef(U8(E.GetAttribute('rev')), 0);
+  if EvRev < S.Struct then
   begin
     FLink.ReplyError(Tag, 'cancel', 'conflict', '<stale-ui xmlns="' + RUI_NS + '"/>');
     Exit;
@@ -777,10 +925,19 @@ begin
       Exit;
     end;
     for I := 0 to Vals.Count - 1 do
-      S.Values.Values[Vals.Names[I]] := Vals.ValueFromIndex[I];
+    begin
+      // set on our side after the viewer sent this: ours reaches them and stays
+      if (S.Pend.IndexOf(Vals.Names[I]) >= 0)
+         or (EvRev < StrToIntDef(OverlayValue(S.SetRev, Vals.Names[I], '0'), 0)) then Continue;
+      PutValue(S.Values, Vals.Names[I], Vals.ValueFromIndex[I]);
+    end;
     S.LastUsed := Now;
     FLink.Reply(Tag, '');
+    if It.IsInput then            // sent on every keystroke: only what changed
+      for I := Vals.Count - 1 downto 0 do
+        if Vals.Names[I] <> Source then Vals.Delete(I);
     Log(BareJID(From) + ': ' + Name + ' on ' + Source + '   ' + DescribeValues(Vals));
+    Live(S.Bare);
   finally
     Vals.Free;
   end;

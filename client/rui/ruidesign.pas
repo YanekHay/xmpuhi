@@ -68,6 +68,16 @@ function DesignFromDoc(Doc: TRuiDoc): TDesign;
   False with the field and the SPEC 8 reason on the first invalid value. }
 function DesignCheckValues(D: TDesign; Submitted: TStrings; out BadVar, Reason: string): Boolean;
 function OverlayValue(Values: TStrings; const AVar, ADefault: string): string;
+{ Set var -> value (an empty value is kept, not removed). }
+procedure PutValue(Values: TStrings; const AVar, AValue: string);
+{ Drop values that no longer fit the design (widget removed, range or options changed). }
+procedure CleanValues(D: TDesign; Values: TStrings);
+{ <value/> elements of one input; a textarea has one per line. }
+function ValueXML(It: TDesignItem; const V: string): string;
+{ Bring Cur to the state of New in place, for a view that must not be rebuilt
+  while it is used. Keys of changed widgets are added to Changed. False when
+  the structure differs: rebuild from New instead. }
+function SyncDoc(Cur, New: TRuiDoc; Changed: TStrings): Boolean;
 
 implementation
 
@@ -89,6 +99,97 @@ begin
   if Values = nil then Exit;
   I := Values.IndexOfName(AVar);
   if I >= 0 then Result := Values.ValueFromIndex[I];
+end;
+
+procedure PutValue(Values: TStrings; const AVar, AValue: string);
+var
+  I: Integer;
+begin
+  I := Values.IndexOfName(AVar);
+  if I >= 0 then Values[I] := AVar + #1 + AValue
+  else Values.Add(AVar + #1 + AValue);
+end;
+
+procedure CleanValues(D: TDesign; Values: TStrings);
+var
+  I: Integer;
+  One: TStringList;
+  BadVar, Reason: string;
+begin
+  One := TStringList.Create;
+  One.NameValueSeparator := #1;
+  try
+    for I := Values.Count - 1 downto 0 do
+    begin
+      One.Clear;
+      One.Add(Values[I]);
+      if not DesignCheckValues(D, One, BadVar, Reason) then Values.Delete(I);
+    end;
+  finally
+    One.Free;
+  end;
+end;
+
+function ValueXML(It: TDesignItem; const V: string): string;
+var
+  S: string;
+  P: Integer;
+begin
+  if It.Kind <> 'textarea' then Exit('<value>' + XmlEscape(V) + '</value>');
+  // split by hand: TStrings.Text would drop an empty last line
+  Result := '';
+  S := V;
+  repeat
+    P := Pos(#10, S);
+    if P = 0 then Break;
+    Result := Result + '<value>' + XmlEscape(Copy(S, 1, P - 1)) + '</value>';
+    Delete(S, 1, P);
+  until False;
+  Result := Result + '<value>' + XmlEscape(S) + '</value>';
+end;
+
+function SyncDoc(Cur, New: TRuiDoc; Changed: TStrings): Boolean;
+
+  function SameShape(A, B: TRuiNode): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := (A.Tag = B.Tag) and (A.Key = B.Key) and (A.ChildCount = B.ChildCount);
+    if Result then
+      for I := 0 to A.ChildCount - 1 do
+        if not SameShape(A.Child(I), B.Child(I)) then Exit(False);
+  end;
+
+  procedure CopyAttrs(A, B: TRuiNode);
+  var
+    I: Integer;
+  begin
+    if A.Attrs.Text <> B.Attrs.Text then
+    begin
+      A.Attrs.Assign(B.Attrs);
+      Changed.Add(A.Key);
+    end;
+    for I := 0 to A.ChildCount - 1 do CopyAttrs(A.Child(I), B.Child(I));
+  end;
+
+var
+  I: Integer;
+  F, G: TRuiField;
+begin
+  Result := (Cur.Session = New.Session) and (Cur.Struct = New.Struct)
+    and (Cur.FieldCount = New.FieldCount) and SameShape(Cur.Root, New.Root);
+  if not Result then Exit;
+  CopyAttrs(Cur.Root, New.Root);
+  for I := 0 to New.FieldCount - 1 do
+  begin
+    G := New.Field(I);
+    F := Cur.FieldByVar(G.VarName);
+    if F = nil then Exit(False);
+    if F.Values.Text = G.Values.Text then Continue;
+    F.Values.Assign(G.Values);
+    if Changed.IndexOf(F.VarName) < 0 then Changed.Add(F.VarName);
+  end;
+  Cur.Rev := New.Rev;
 end;
 
 function SplitOptions(const S: string): TStringList;
@@ -157,8 +258,8 @@ function TDesignItem.EventName: string;
 begin
   case Kind of
     'button': Result := 'click';
-    'edit': Result := 'enter';
-    'checkbox', 'slider', 'dropdown': Result := 'change';
+    // every input reports each change: the designer follows the viewer live
+    'edit', 'textarea', 'checkbox', 'slider', 'dropdown': Result := 'change';
   else
     Result := '';
   end;
@@ -280,20 +381,7 @@ begin
           end;
         end;
     end;
-    if It.Kind = 'textarea' then
-    begin
-      L := TStringList.Create;
-      try
-        L.Text := V;
-        for J := 0 to L.Count - 1 do
-          Result := Result + '<value>' + XmlEscape(L[J]) + '</value>';
-      finally
-        L.Free;
-      end;
-    end
-    else
-      Result := Result + '<value>' + XmlEscape(V) + '</value>';
-    Result := Result + '</field>';
+    Result := Result + ValueXML(It, V) + '</field>';
   end;
   Result := Result + '</x>';
 end;
@@ -307,9 +395,11 @@ begin
     'label', 'button', 'checkbox': Result := Result + Attr('text', It.Text);
     'edit':
       Result := Result + Attr('text', '') + Attr('placeholder', It.Text)
-        + IntAttr('maxlength', EDIT_MAXLEN) + ' trigger="enter"';
-    'textarea': Result := Result + Attr('text', '') + IntAttr('maxlength', TEXTAREA_MAXLEN);
-    'slider', 'dropdown': Result := Result + Attr('text', '');
+        + IntAttr('maxlength', EDIT_MAXLEN) + ' trigger="change"';
+    'textarea':
+      Result := Result + Attr('text', '') + IntAttr('maxlength', TEXTAREA_MAXLEN) + ' trigger="change"';
+    'slider': Result := Result + Attr('text', '') + ' trigger="change"';
+    'dropdown': Result := Result + Attr('text', '');
     'progress':
       Result := Result + Attr('value', It.Value) + IntAttr('min', It.MinV) + IntAttr('max', It.MaxV);
   end;
@@ -381,7 +471,7 @@ begin
     // <set id> also reaches an input: its key is its var (SPEC 7.3)
     if S <> '' then Ops := Ops + '<set id="' + XmlEscape(B.Id) + '"' + S + '/>';
     if B.IsInput and (A.Value <> B.Value) then
-      Ops := Ops + '<set var="' + XmlEscape(B.Id) + '"><value>' + XmlEscape(B.Value) + '</value></set>';
+      Ops := Ops + '<set var="' + XmlEscape(B.Id) + '">' + ValueXML(B, B.Value) + '</set>';
   end;
 end;
 
