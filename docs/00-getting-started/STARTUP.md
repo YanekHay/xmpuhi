@@ -2,15 +2,17 @@
 
 How to run the server, the bots and the client once the environment is set up. Setting the environment up the first time is covered in [SETUP.md](SETUP.md).
 
-Every command runs **inside WSL (Ubuntu)**, one program per terminal. `~/xmpuhi` is the symlink to the repo that `setup-wsl.sh` creates.
+Every command runs in a **Linux terminal**, one program per terminal. On Windows that is the Ubuntu terminal of WSL, not PowerShell. `~/xmpuhi` is the link to the repo that `scripts/setup.sh` creates.
 
 ## 1. Before you start
 
+`scripts/setup.sh` has done all of this once. After a reboot, only Prosody may need starting.
+
 | Check | Command | Expected |
 |---|---|---|
-| Prosody is running | `systemctl is-active prosody` | `active` (if not: `sudo systemctl start prosody`, or `sudo service prosody start` on WSL without systemd) |
+| Prosody is running | `sudo prosodyctl status` | `Prosody is running` (if not: `sudo systemctl start prosody`; without systemd: `sudo service prosody start`) |
 | Accounts have passwords | `grep -cE '^XMPUHI_(ALICE\|BOB\|THERMO\|POLL\|EVIL\|MALLORY)_PASSWORD=.' ~/xmpuhi/.env` | `6` |
-| Contacts are set up | `python scripts/seed_roster.py` (venv active) | one `... : both` line per contact (safe to run again) |
+| Contacts are set up | `cd ~/xmpuhi && python scripts/seed_roster.py` (venv active) | one `... : both` line per contact (safe to run again) |
 | Client is built | `cd ~/xmpuhi/client && lazbuild --ws=gtk2 xmpuhi.lpi` | `Linking .../client/xmpuhi` |
 
 Rebuild the client after every code change; `lazbuild` only recompiles what changed.
@@ -96,17 +98,20 @@ Only the contact a design was made for can open it, and only with a two-way subs
 cd ~/xmpuhi && bash scripts/run-tests.sh      # all builds and suites, several minutes; ends with ALL PASSED
 ```
 
-The suites one by one are listed in [tests/README.md](../../tests/README.md). Don't run a bot or a client by hand at the same time: the tests log in with the same accounts.
+The suites one by one are listed in [tests/README.md](../../tests/README.md). Don't run a bot or a client by hand at the same time: the tests log in with the same accounts. The client tests open client windows for a few seconds each; leave them alone until the end.
 
 ## 7. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| `error: Failure: malformed-request` right after `connecting` | No password for that account in `.env`, so an empty one was sent. Run `bash scripts/setup-wsl.sh` (adds missing accounts and passwords), then `python scripts/seed_roster.py`. |
-| `Failure: not-authorized` | Wrong password: `.env` and the server disagree. Run `bash scripts/setup-wsl.sh` again; it sets the server password from `.env`. |
-| `connection refused` / nothing happens after `connecting` | Prosody is not running: `sudo systemctl start prosody`. |
-| `TLS failed: certificate verify failed` | The dev CA isn't trusted or the certificate is for another name. Run `bash scripts/setup-wsl.sh` again (it installs the CA system-wide). |
+| `error: Failure: malformed-request` right after `connecting` | No password for that account in `.env`, so an empty one was sent. Run `bash scripts/setup.sh` (adds missing accounts and passwords, and the contacts). |
+| `Failure: not-authorized` | Wrong password: `.env` and the server disagree. Run `bash scripts/setup.sh` again; it sets the server password from `.env`. |
+| `connection refused` / nothing happens after `connecting` | Prosody is not running: `sudo systemctl start prosody` (without systemd: `sudo service prosody start`). |
+| `TLS failed: certificate verify failed` | The dev CA isn't trusted or the certificate is for another name. Run `bash scripts/setup.sh` again (it installs the CA system-wide). |
 | A contact has no **UI** badge | The provider isn't online (bot not started, or the other client not logged in), or there is no design for you. Click the contact to ask again. |
 | `forbidden` when opening a UI | No two-way subscription, or (designer) no design for you: run `python scripts/seed_roster.py`. |
 | Events or UIs go to the wrong window | The same account is logged in twice (for example the thermostat bot and `--account=thermo`). Stop one of them. |
-| The client window doesn't appear | WSLg isn't running: `echo $DISPLAY` should print `:0`. Run `wsl --update` in Windows and restart WSL. |
+| `No module named 'bots'` / `'slixmpp'` | The venv is not active in this terminal: `source ~/.venvs/xmpuhi/bin/activate`. |
+| The client window doesn't appear | No display in this terminal: `echo $DISPLAY` must print something (`:0` on WSL). On Linux, start it from a terminal of your desktop session. On Windows, run `wsl --update` and then `wsl --shutdown` in PowerShell, and open Ubuntu again. |
+| `SOME SUITES FAILED (logs: /tmp/xmpuhi-tests.XXXXXX)` | The full output of every suite is in that folder (`build-*.log`, `provider.log`, `client.log`, ...). |
+| One client test (C-xx) fails, and passes when run again | Each case gives the client 7 seconds, which a busy machine can exceed. Run the suite again, or only that case: `python -m pytest tests/client -k C02` (venv active, in `~/xmpuhi`). |
