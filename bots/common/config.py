@@ -4,14 +4,29 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+def _find_repo() -> Path:
+    """The checkout (where .env, client/ and tests/ are)."""
+    here = Path(__file__).resolve().parents[2]
+    if (here / "pyproject.toml").is_file():
+        return here                     # imported from the checkout: editable install, PYTHONPATH, cwd
+    # installed as a copy (`pip install .` instead of `pip install -e .`):
+    # use the checkout we are run from
+    cwd = Path.cwd().resolve()
+    for d in (cwd, *cwd.parents):
+        if (d / "bots" / "common" / "config.py").is_file():
+            return d
+    return here
+
+
+REPO = _find_repo()
 
 
 def load_env(path: Path = REPO / ".env") -> None:
     """Fill os.environ from .env. Real environment variables win."""
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # utf-8-sig: a .env saved by a Windows editor may start with a BOM
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -31,7 +46,8 @@ def account(name: str) -> tuple[str, str]:
     load_env()
     pw = os.environ.get(f"XMPUHI_{name.upper()}_PASSWORD")
     if not pw:
-        raise SystemExit(f"XMPUHI_{name.upper()}_PASSWORD is not set (.env or environment)")
+        raise SystemExit(f"XMPUHI_{name.upper()}_PASSWORD is not set (looked in {REPO / '.env'} "
+                         "and the environment). Run: bash scripts/setup.sh")
     return f"{name}@{host()}", pw
 
 

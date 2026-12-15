@@ -2,7 +2,7 @@
 # U3 regression test: uxmpp must verify the server certificate and its name,
 # and must drop the connection (not hang) when verification fails.
 #
-# Needs: the local Prosody from scripts/setup-wsl.sh, a built login_spike,
+# Needs: the local Prosody from scripts/setup.sh, a built login_spike,
 # python3, openssl. Run from anywhere:  bash tests/uxmpp/tls_verify_test.sh
 set -u
 cd "$(dirname "$0")"
@@ -14,7 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 [ -x "$SPIKE" ] || { echo "build first: lazbuild --ws=gtk2 login_spike.lpi"; exit 2; }
 DEV_CA="$REPO/server/certs/dev-ca.crt"
-[ -f "$DEV_CA" ] || { echo "missing $DEV_CA - run scripts/setup-wsl.sh"; exit 2; }
+[ -f "$DEV_CA" ] || { echo "missing $DEV_CA - run scripts/setup.sh"; exit 2; }
 
 pass=0; fail=0
 check() {   # name expected-exit expected-text  (output in $TMP/out)

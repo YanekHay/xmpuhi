@@ -29,7 +29,7 @@ Not done (SHOULD/STRETCH): optional widget sets `#table`, `#chart`, `#media`, `#
 
 | Doc | What's in it |
 |---|---|
-| [docs/00-getting-started/SETUP.md](docs/00-getting-started/SETUP.md) | Setup: WSL, toolchain, Prosody, certificates, accounts |
+| [docs/00-getting-started/SETUP.md](docs/00-getting-started/SETUP.md) | Setup on Linux, or on Windows with WSL2: one script for the toolchain, Prosody, certificates, accounts; troubleshooting |
 | [docs/00-getting-started/STARTUP.md](docs/00-getting-started/STARTUP.md) | Starting and using it: bots, client, the two demos, the designer, options, troubleshooting |
 | [docs/00-getting-started/GettingStarted.md](docs/00-getting-started/GettingStarted.md) | Original assignment notes and reference links |
 | [docs/01-plan/PLAN.md](docs/01-plan/PLAN.md) | Goal, decisions, uxmpp work list, architecture, work split, timeline |
@@ -46,21 +46,20 @@ Not done (SHOULD/STRETCH): optional widget sets `#table`, `#chart`, `#media`, `#
 | [bots/](bots/) | Reference providers + the malicious test provider | Python |
 | [tests/](tests/) | Conformance tests (P-xx provider, C-xx client) and the uxmpp login check | Python / Pascal |
 | [server/](server/) | Prosody development config | Lua |
-| [scripts/](scripts/) | `setup-wsl.sh` (whole dev environment), `make-dev-certs.sh` (local CA + certificates), `seed_roster.py` (alice's contacts), `run-tests.sh` (every suite) | Bash / Python |
+| [scripts/](scripts/) | `setup.sh` (whole dev environment), `make-dev-certs.sh` (local CA + certificates), `seed_roster.py` (alice's contacts), `run-tests.sh` (every suite) | Bash / Python |
 
 ## Quick start
 
-Inside WSL2 Ubuntu:
+On Linux (Debian, Ubuntu), or on Windows in the Ubuntu terminal of WSL2 ([SETUP.md §0](docs/00-getting-started/SETUP.md#0-windows-only-wsl2-with-ubuntu) installs it):
 
 ```bash
-git clone --recurse-submodules git@github.com:YanekHay/xmpuhi.git
-cd xmpuhi
-bash scripts/setup-wsl.sh            # toolchain, Prosody, certs, accounts (.env), venv
-
-source ~/.venvs/xmpuhi/bin/activate
-python scripts/seed_roster.py        # alice <-> thermo, poll, evil (once)
+git clone --recurse-submodules https://github.com/YanekHay/xmpuhi.git ~/xmpuhi
+cd ~/xmpuhi
+bash scripts/setup.sh                # once, as yourself (not sudo): toolchain, Prosody, certs, accounts, venv, contacts
+bash scripts/run-tests.sh            # builds everything and runs every suite; ends with ALL PASSED
 
 # the demo: a bot and the client
+source ~/.venvs/xmpuhi/bin/activate
 python -m bots.thermostat &          # or bots.poll
 cd client && lazbuild --ws=gtk2 xmpuhi.lpi
 ./xmpuhi --account=alice             # logs in; click "thermo@localhost" (UI badge)
@@ -68,9 +67,6 @@ cd client && lazbuild --ws=gtk2 xmpuhi.lpi
 # the designer: alice makes a UI for bob, bob sees it (two windows)
 ./xmpuhi --account=alice             # pick bob@localhost, "Design UI for contact..."
 ./xmpuhi --account=bob               # click alice@localhost (UI badge): every edit appears live
-
-# everything: builds + all test suites
-cd .. && bash scripts/run-tests.sh   # ends with ALL PASSED
 ```
 
 Already cloned before the submodule moved to the fork? Run:

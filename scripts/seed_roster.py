@@ -1,7 +1,7 @@
 """Put the bots (and bob, if set up) in alice's roster with a mutual subscription (and alice in theirs).
 
 The client only talks to roster contacts (SPEC 9.2); mallory stays out.
-Run once after setup-wsl.sh, from the repo root with the venv active:
+scripts/setup.sh runs it at the end. Safe to run again, with the venv active:
 
     python scripts/seed_roster.py
 """
@@ -9,8 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+from pathlib import Path
 
-from slixmpp import ClientXMPP
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo, for `bots`
+
+try:
+    from slixmpp import ClientXMPP
+except ImportError:
+    raise SystemExit("slixmpp is missing: run  source ~/.venvs/xmpuhi/bin/activate  "
+                     "(or bash scripts/setup.sh)")
 
 from bots.common import config
 
