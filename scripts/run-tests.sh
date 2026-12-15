@@ -26,28 +26,32 @@ if [ -z "${DISPLAY:-}" ]; then
   printf '\033[1;33m!! no DISPLAY: the client suites (C-xx, D-xx) will be SKIPPED, not run\033[0m\n'
 fi
 
+# a fresh folder per run: an old log can never make a suite pass, and other
+# users' files in /tmp can't get in the way
+LOGS="$(mktemp -d -t xmpuhi-tests.XXXXXX)"
+
 step "build: uxmpp login spike, client, client unit tests"
-(cd tests/uxmpp && lazbuild -q --ws=gtk2 login_spike.lpi >/tmp/xb1.log 2>&1); check $?
-(cd client && lazbuild -q --ws=gtk2 xmpuhi.lpi >/tmp/xb2.log 2>&1); check $?
-(cd client/tests && mkdir -p lib && fpc -O1 -Fu../rui -FUlib -FElib ruitests.lpr >/tmp/xb3.log 2>&1); check $?
+(cd tests/uxmpp && lazbuild -q --ws=gtk2 login_spike.lpi >"$LOGS/build-login_spike.log" 2>&1); check $?
+(cd client && lazbuild -q --ws=gtk2 xmpuhi.lpi >"$LOGS/build-client.log" 2>&1); check $?
+(cd client/tests && mkdir -p lib && fpc -O1 -Fu../rui -FUlib -FElib ruitests.lpr >"$LOGS/build-ruitests.log" 2>&1); check $?
 
 step "uxmpp: login over TLS 1.3 (alice, thermo)"
 (cd tests/uxmpp && for a in alice thermo; do ./login_spike $a 15 | grep -m1 'RESULT: PASS' || exit 1; done); check $?
 
 step "uxmpp: TLS certificate verification (6 cases)"
-(cd tests/uxmpp && bash tls_verify_test.sh | tail -1 | grep -q '0 failed'); check $?
+(cd tests/uxmpp && bash tls_verify_test.sh | tee "$LOGS/tls_verify.log" | tail -1 | grep -q '0 failed'); check $?
 
 step "client/rui unit tests (parser limits, revision rules, dirty fields, images)"
-client/tests/lib/ruitests -a --format=plain > /tmp/ruitests.log 2>&1
-grep -E 'Number of (run tests|errors|failures)' /tmp/ruitests.log
-grep -q 'Number of failures:  0' /tmp/ruitests.log && grep -q 'Number of errors:    0' /tmp/ruitests.log; check $?
+client/tests/lib/ruitests -a --format=plain > "$LOGS/ruitests.log" 2>&1
+grep -E 'Number of (run tests|errors|failures)' "$LOGS/ruitests.log"
+grep -q 'Number of failures:  0' "$LOGS/ruitests.log" && grep -q 'Number of errors:    0' "$LOGS/ruitests.log"; check $?
 
 step "provider conformance P-01..P-19 (thermostat, poll)"
-python -m pytest tests/provider -q -p no:cacheprovider 2>&1 | tail -2; check ${PIPESTATUS[0]}
+python -m pytest tests/provider -q -p no:cacheprovider 2>&1 | tee "$LOGS/provider.log" | tail -2; check ${PIPESTATUS[0]}
 
 step "client conformance C-01..C-20 (against bots.evil) + designer D-01..D-07"
-python -m pytest tests/client -q -p no:cacheprovider 2>&1 | tail -2; check ${PIPESTATUS[0]}
+python -m pytest tests/client -q -p no:cacheprovider 2>&1 | tee "$LOGS/client.log" | tail -2; check ${PIPESTATUS[0]}
 
 echo
-if [ $FAILED -eq 0 ]; then echo "ALL PASSED"; else echo "SOME SUITES FAILED"; fi
+if [ $FAILED -eq 0 ]; then echo "ALL PASSED"; else echo "SOME SUITES FAILED (logs: $LOGS)"; fi
 exit $FAILED
