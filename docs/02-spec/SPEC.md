@@ -591,6 +591,16 @@ Each test has an id. Tests live in `tests/` and are named after these ids.
 | D-11 | ...and a re-fetch, but not a `close` |
 | D-12 | A refused event changes nothing in the live view |
 
+**Contact tests (K-xx)**: the roster (RFC 6121) in the client (`tests/client/test_contacts.py`):
+
+| Id | Test |
+|---|---|
+| K-01 | Add: roster entry with the name, subscription request sent, the contact's own request approved; ends as `both` |
+| K-02 | Edit: new name on the server, subscription unchanged |
+| K-03 | Remove: gone from the roster, subscriptions ended in both directions |
+| K-04 | A request from a stranger is shown; accepting it makes both sides contacts |
+| K-05 | Nothing is approved without an answer; declining sends `unsubscribed` and adds nothing |
+| K-06 | An address that is not `name@server` is refused |
 
 ---
 

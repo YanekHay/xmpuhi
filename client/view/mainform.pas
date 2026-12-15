@@ -7,9 +7,9 @@ unit mainform;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Graphics, Dialogs,
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Graphics, Dialogs, LCLType,
   base64, DOM, xmltag, xmpplink, ruimodel, ruiparser, ruisession, ruiimage, ruirenderer,
-  ruidesign, ruiprovider, designform, liveform;
+  ruidesign, ruiprovider, designform, liveform, contactform;
 
 type
   TContact = class
@@ -17,6 +17,9 @@ type
     Probe: Integer;              // 0 unknown, 1 asking, 2 provider, 3 commands only, 4 none
     HasCmd: Boolean;             // lists XEP-0050 commands
     Nodes: TStringList;
+    Name: string;                // the user's own name for the contact
+    Groups: TStringList;
+    Asked: Boolean;              // our request waits for the contact's answer
     constructor Create;
     destructor Destroy; override;
   end;
@@ -26,9 +29,13 @@ type
     FLink: TXmppLink;
     FJid, FPass: TEdit;
     FConnect, FCloseUI, FDesignBtn, FLiveBtn: TButton;
+    FAddBtn, FEditBtn, FRemoveBtn: TButton;
+    FReqBar: TPanel;             // "X wants to add you"
+    FReqLbl: TLabel;
+    FRequests: TStringList;      // bare JIDs waiting for our answer
     FPace: TTimer;               // spaces out events while the user types or drags
     FLastEvent: QWord;
-    FLiveJid, FLiveSet: string;   // --live, --live-set
+    FLiveJid, FLiveSet, FContactOp: string;   // --live, --live-set, --contact
     FLiveTick: Integer;
     FProvider: TRuiProvider;     // serves the UIs designed here (designform)
     FDesignJid: string;          // --design=JID: open the designer after login
@@ -58,6 +65,7 @@ type
     procedure AutoTick(Sender: TObject);
     procedure SaveShot(const FileName: string; AForm: TCustomForm = nil);
     procedure ConnectClick(Sender: TObject);
+    procedure LockLogin(Locked: Boolean);
     procedure CloseUIClick(Sender: TObject);
     procedure ListClick(Sender: TObject);
     procedure ListDraw(Control: TWinControl; Index: Integer; ARect: TRect; State: TOwnerDrawState);
@@ -65,7 +73,7 @@ type
     procedure LinkLogout(Sender: TObject);
     procedure LinkError(Sender: TObject; const AText: string);
     procedure LinkLog(Sender: TObject; const AText: string);
-    procedure LinkRoster(Sender: TObject; const JID, Info: string);
+    procedure LinkRoster(Sender: TObject; Item: TRosterItem);
     procedure LinkPresence(Sender: TObject; const JID, Info: string);
     procedure LinkPush(Sender: TObject; const From: string; Payload: TXMLTag);
     procedure DiscoInfoReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
@@ -105,6 +113,17 @@ type
     procedure OpenLive(const Bare: string);
     procedure PaceTick(Sender: TObject);
     function Selected: TContact;
+    procedure AddClick(Sender: TObject);
+    procedure EditClick(Sender: TObject);
+    procedure RemoveClick(Sender: TObject);
+    procedure AcceptClick(Sender: TObject);
+    procedure DeclineClick(Sender: TObject);
+    procedure AddContact(const Bare, AName: string; Groups: TStrings);
+    procedure AnswerRequest(const Bare: string; Accept: Boolean);
+    procedure SubscriptionIn(const Bare, Typ: string);
+    procedure ShowRequests;
+    procedure RosterReply(Sender: TObject; const IqType, From: string; Payload: TXMLTag; Ctx: TObject);
+    procedure ScriptedContact;
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -121,6 +140,7 @@ const
   DISCO_ITEMS = 'http://jabber.org/protocol/disco#items';
   COMMANDS_NS = 'http://jabber.org/protocol/commands';
   EVENT_GAP_MS = 80;             // well under a provider's flood limit (20 per second)
+  MAX_REQUESTS = 50;
 
 { helpers }
 
@@ -187,12 +207,14 @@ end;
 
 constructor TContact.Create;
 begin
+  Groups := TStringList.Create;
   Nodes := TStringList.Create;
 end;
 
 destructor TContact.Destroy;
 begin
   Nodes.Free;
+  Groups.Free;
   inherited;
 end;
 
@@ -200,7 +222,7 @@ end;
 
 constructor TMainForm.Create(TheOwner: TComponent);
 var
-  TopBar, LeftBar: TPanel;
+  TopBar, LeftBar, Btns: TPanel;
   L: TLabel;
   Split: TSplitter;
 begin
@@ -285,6 +307,71 @@ begin
   L.Align := alTop;
   L.Caption := ' Contacts';
   L.Font.Style := [fsBold];
+  Btns := TPanel.Create(Self);
+  Btns.Parent := LeftBar;
+  Btns.Align := alBottom;
+  Btns.AutoSize := True;
+  Btns.BevelOuter := bvNone;
+  Btns.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
+  Btns.ChildSizing.ControlsPerLine := 3;
+  Btns.ChildSizing.LeftRightSpacing := 4;
+  Btns.ChildSizing.TopBottomSpacing := 4;
+  Btns.ChildSizing.HorizontalSpacing := 4;
+  Btns.ChildSizing.EnlargeHorizontal := crsHomogenousChildResize;
+  FAddBtn := TButton.Create(Self);
+  FAddBtn.Parent := Btns;
+  FAddBtn.Caption := 'Add...';
+  FAddBtn.Enabled := False;
+  FAddBtn.OnClick := @AddClick;
+  FEditBtn := TButton.Create(Self);
+  FEditBtn.Parent := Btns;
+  FEditBtn.Caption := 'Edit...';
+  FEditBtn.Enabled := False;
+  FEditBtn.OnClick := @EditClick;
+  FRemoveBtn := TButton.Create(Self);
+  FRemoveBtn.Parent := Btns;
+  FRemoveBtn.Caption := 'Remove';
+  FRemoveBtn.Enabled := False;
+  FRemoveBtn.OnClick := @RemoveClick;
+
+  FRequests := TStringList.Create;
+  FReqBar := TPanel.Create(Self);
+  FReqBar.Parent := LeftBar;
+  FReqBar.Align := alBottom;
+  FReqBar.Height := 84;
+  FReqBar.BevelOuter := bvNone;
+  FReqBar.Color := $00C8F0FF;
+  FReqBar.Visible := False;
+  Btns := TPanel.Create(Self);
+  Btns.Parent := FReqBar;
+  Btns.Align := alBottom;
+  Btns.AutoSize := True;
+  Btns.BevelOuter := bvNone;
+  Btns.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
+  Btns.ChildSizing.ControlsPerLine := 2;
+  Btns.ChildSizing.LeftRightSpacing := 4;
+  Btns.ChildSizing.TopBottomSpacing := 4;
+  Btns.ChildSizing.HorizontalSpacing := 4;
+  Btns.ChildSizing.EnlargeHorizontal := crsHomogenousChildResize;
+  with TButton.Create(Self) do
+  begin
+    Parent := Btns;
+    Caption := 'Accept';
+    OnClick := @AcceptClick;
+  end;
+  with TButton.Create(Self) do
+  begin
+    Parent := Btns;
+    Caption := 'Decline';
+    OnClick := @DeclineClick;
+  end;
+  FReqLbl := TLabel.Create(Self);
+  FReqLbl.Parent := FReqBar;
+  FReqLbl.Align := alClient;
+  FReqLbl.BorderSpacing.Around := 4;
+  FReqLbl.ShowAccelChar := False;
+  FReqLbl.WordWrap := True;
+
   FPace := TTimer.Create(Self);
   FPace.Enabled := False;
   FPace.Interval := EVENT_GAP_MS;
@@ -338,6 +425,7 @@ begin
   FDesignJid := LowerCase(Application.GetOptionValue('design'));
   FLiveJid := LowerCase(Application.GetOptionValue('live'));
   FLiveSet := Application.GetOptionValue('live-set');
+  FContactOp := Application.GetOptionValue('contact');
   FLiveTick := -1;
 
   FOpenJid := LowerCase(Application.GetOptionValue('open'));
@@ -350,6 +438,7 @@ begin
   begin
     FJid.Text := Application.GetOptionValue('account') + '@' + EnvValue('XMPUHI_HOST', 'localhost');
     FPass.Text := EnvValue('XMPUHI_' + UpperCase(Application.GetOptionValue('account')) + '_PASSWORD', '');
+    LockLogin(True);             // AutoTick connects in a moment
   end;
   FUiTick := -1;
   FAuto := TTimer.Create(Self);
@@ -374,6 +463,7 @@ begin
   FContacts.Free;
   FImages.Free;
   FImgWait.Free;
+  FRequests.Free;
   inherited;
 end;
 
@@ -393,6 +483,13 @@ begin
   LinkLog(Self, Kind + ': ' + AText);
 end;
 
+procedure TMainForm.LockLogin(Locked: Boolean);
+begin
+  // the new window has the focus: a stray key must not change the address
+  FJid.Enabled := not Locked;
+  FPass.Enabled := not Locked;
+end;
+
 procedure TMainForm.ConnectClick(Sender: TObject);
 begin
   if FLink.LoggedIn then
@@ -404,6 +501,7 @@ begin
   FContacts.Clear;
   RefreshList;
   FConnect.Enabled := False;
+  LockLogin(True);
   FLink.Connect(Trim(FJid.Text), FPass.Text, FCAFile);
 end;
 
@@ -440,6 +538,7 @@ begin
     Application.Terminate;
     Exit;
   end;
+  if FLink.LoggedIn and (FContactOp <> '') then ScriptedContact;
   if (FLiveJid <> '') and FLink.LoggedIn and (FProvider.ViewerCount(FLiveJid) > 0) then
   begin
     if FLiveTick < 0 then
@@ -515,6 +614,9 @@ begin
   FConnect.Caption := 'Disconnect';
   FDesignBtn.Enabled := True;
   FLiveBtn.Enabled := True;
+  FAddBtn.Enabled := True;
+  FEditBtn.Enabled := True;
+  FRemoveBtn.Enabled := True;
   Note('info', 'logged in as ' + FLink.OwnJID + ' (TLS, certificate verified)');
   FProvider.Start;
 end;
@@ -523,8 +625,14 @@ procedure TMainForm.LinkLogout(Sender: TObject);
 begin
   FConnect.Enabled := True;
   FConnect.Caption := 'Connect';
+  LockLogin(False);
   FDesignBtn.Enabled := False;
   FLiveBtn.Enabled := False;
+  FAddBtn.Enabled := False;
+  FEditBtn.Enabled := False;
+  FRemoveBtn.Enabled := False;
+  FRequests.Clear;
+  ShowRequests;
   FProvider.Stop;
   EndSession('');
   FContacts.Clear;
@@ -535,6 +643,7 @@ end;
 procedure TMainForm.LinkError(Sender: TObject; const AText: string);
 begin
   FConnect.Enabled := True;
+  if not FLink.LoggedIn then LockLogin(False);
   Note('error', AText);
 end;
 
@@ -551,19 +660,40 @@ begin
   FContacts.AddObject(Result.Bare, Result);
 end;
 
-procedure TMainForm.LinkRoster(Sender: TObject; const JID, Info: string);
+procedure TMainForm.LinkRoster(Sender: TObject; Item: TRosterItem);
 var
   C: TContact;
+  Bare: string;
+  WasBoth: Boolean;
 begin
-  if Info = 'remove' then
+  Bare := LowerCase(Item.JID);
+  C := Contact(Bare, False);
+  WasBoth := (C <> nil) and (C.Sub = 'both');
+  // SPEC 10.1: no mutual subscription any more, no UI
+  if WasBoth and (Item.Sub <> 'both') then FProvider.Revoke(Bare);
+  if Item.Sub = 'remove' then
   begin
-    if FContacts.IndexOf(LowerCase(JID)) >= 0 then
-      FContacts.Delete(FContacts.IndexOf(LowerCase(JID)));
+    if C = nil then Exit;
+    // SPEC 9.2: UIs only from contacts
+    if (FSession <> nil) and (LowerCase(BareJID(FSession.Provider)) = Bare) then
+      EndSession('contact removed');
+    if FWant = Bare then FWant := '';
+    FContacts.Delete(FContacts.IndexOf(Bare));
+    Note('info', 'contact ' + Bare + ' removed');
   end
   else
   begin
-    C := Contact(JID, True);
-    C.Sub := Info;
+    if (C = nil) and FLink.LoggedIn then Note('info', 'contact ' + Bare + ' added');
+    C := Contact(Bare, True);
+    C.Sub := Item.Sub;
+    C.Name := Item.Name;
+    C.Asked := Item.Asked;
+    C.Groups.Assign(Item.Groups);
+    if (C.Sub = 'both') and not WasBoth and FLink.LoggedIn then
+    begin
+      Note('info', Bare + ' and you are now contacts of each other');
+      if C.Full <> '' then Probe(C);       // may offer us a UI now
+    end;
   end;
   RefreshList;
 end;
@@ -572,6 +702,12 @@ procedure TMainForm.LinkPresence(Sender: TObject; const JID, Info: string);
 var
   C: TContact;
 begin
+  if (Info = 'subscribe') or (Info = 'subscribed') or (Info = 'unsubscribe')
+     or (Info = 'unsubscribed') then
+  begin
+    SubscriptionIn(LowerCase(BareJID(JID)), Info);
+    Exit;
+  end;
   FProvider.Presence(JID, Info);              // a viewer going offline ends its session
   C := Contact(BareJID(JID), False);
   if C = nil then Exit;                       // not in the roster: ignored (SPEC 9.2)
@@ -684,12 +820,20 @@ var
   Cv: TCanvas;
   Badge: string;
   R: TRect;
+  W: Integer;
 begin
   Cv := FList.Canvas;
   C := TContact(FList.Items.Objects[Index]);
   Cv.FillRect(ARect);
   if C.Full <> '' then Cv.Font.Color := clDefault else Cv.Font.Color := clGray;
-  Cv.TextOut(ARect.Left + 8, ARect.Top + 6, C.Bare);
+  if C.Name = '' then Cv.TextOut(ARect.Left + 8, ARect.Top + 6, C.Bare)
+  else
+  begin
+    Cv.TextOut(ARect.Left + 8, ARect.Top + 6, C.Name);
+    W := Cv.TextWidth(C.Name);
+    if not (odSelected in State) then Cv.Font.Color := clGray;
+    Cv.TextOut(ARect.Left + 16 + W, ARect.Top + 6, C.Bare);
+  end;
   case C.Probe of
     1: Badge := '...';
     2: Badge := 'UI';
@@ -697,6 +841,7 @@ begin
   else
     Badge := '';
   end;
+  if (Badge = '') and C.Asked then Badge := 'asked';      // waiting for their answer
   if Badge <> '' then
   begin
     R := Rect(ARect.Right - 44, ARect.Top + 4, ARect.Right - 6, ARect.Bottom - 4);
@@ -1266,11 +1411,194 @@ begin
   if FLiveJid <> '' then LinkLog(Self, 'live view:' + F.StateText);   // scripted runs
 end;
 
+{ ---- contacts: add, edit, remove, requests ------------------------------- }
+
 function TMainForm.Selected: TContact;
 begin
   Result := nil;
   if FList.ItemIndex < 0 then Note('info', 'pick a contact first')
   else Result := TContact(FList.Items.Objects[FList.ItemIndex]);
+end;
+
+procedure TMainForm.RosterReply(Sender: TObject; const IqType, From: string;
+  Payload: TXMLTag; Ctx: TObject);
+var
+  App: string;
+begin
+  // on success the server's roster push has already updated the list
+  if IqType <> 'result' then
+    Note('error', 'the server did not change the contact: ' + ErrorText(Payload, App));
+end;
+
+procedure TMainForm.AddContact(const Bare, AName: string; Groups: TStrings);
+begin
+  FLink.SetContact(Bare, AName, Groups, @RosterReply);
+  FLink.SendSubscription(Bare, 'subscribe');
+  Note('info', 'asked ' + Bare + ' to be a contact');
+end;
+
+procedure TMainForm.AddClick(Sender: TObject);
+var
+  J, N: string;
+  Groups, Taken: TStringList;
+begin
+  J := '';
+  N := '';
+  Groups := TStringList.Create;
+  Taken := TStringList.Create;
+  try
+    Taken.Assign(FContacts);
+    Taken.Add(LowerCase(BareJID(FLink.OwnJID)));
+    if not EditContact(Self, True, J, N, Groups, Taken) or not FLink.LoggedIn then Exit;
+    if FRequests.IndexOf(J) >= 0 then AnswerRequest(J, True);   // they asked first
+    AddContact(J, N, Groups);
+  finally
+    Groups.Free;
+    Taken.Free;
+  end;
+end;
+
+procedure TMainForm.EditClick(Sender: TObject);
+var
+  C: TContact;
+  J, N: string;
+  Groups: TStringList;
+begin
+  C := Selected;
+  if C = nil then Exit;
+  J := C.Bare;                       // C may be gone when the dialog closes
+  N := C.Name;
+  Groups := TStringList.Create;
+  try
+    Groups.Assign(C.Groups);
+    if not EditContact(Self, False, J, N, Groups, nil) or not FLink.LoggedIn then Exit;
+    if Contact(J, False) = nil then
+      Note('warn', J + ' was removed meanwhile')
+    else
+      FLink.SetContact(J, N, Groups, @RosterReply);
+  finally
+    Groups.Free;
+  end;
+end;
+
+procedure TMainForm.RemoveClick(Sender: TObject);
+var
+  C: TContact;
+  J: string;
+begin
+  C := Selected;
+  if C = nil then Exit;
+  J := C.Bare;
+  if MessageDlg('Remove contact', 'Remove ' + J + ' from your contacts?' + LineEnding
+       + 'You will no longer see each other online, and UIs between you close.'
+       , mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  if FLink.LoggedIn then FLink.RemoveContact(J, @RosterReply);
+end;
+
+procedure TMainForm.SubscriptionIn(const Bare, Typ: string);
+var
+  C: TContact;
+begin
+  C := Contact(Bare, False);
+  if Typ = 'subscribed' then Note('info', Bare + ' accepted your request')
+  else if Typ = 'unsubscribed' then Note('info', Bare + ' declined or ended the subscription')
+  else if Typ = 'subscribe' then
+  begin
+    if C <> nil then
+    begin
+      // the user added this contact, so the answer is known; make it mutual
+      FLink.SendSubscription(Bare, 'subscribed');
+      if ((C.Sub = 'none') or (C.Sub = 'from')) and not C.Asked then
+        FLink.SendSubscription(Bare, 'subscribe');
+    end
+    else if (FRequests.IndexOf(Bare) < 0) and (FRequests.Count < MAX_REQUESTS) then
+    begin
+      FRequests.Add(Bare);
+      Note('info', Bare + ' wants to add you');
+      ShowRequests;
+    end;
+  end;
+end;
+
+procedure TMainForm.ShowRequests;
+begin
+  FReqBar.Visible := FRequests.Count > 0;
+  if FRequests.Count = 0 then Exit;
+  FReqLbl.Caption := FRequests[0] + ' wants to add you as a contact';
+  if FRequests.Count > 1 then
+    FReqLbl.Caption := FReqLbl.Caption + ' (' + IntToStr(FRequests.Count - 1) + ' more)';
+end;
+
+procedure TMainForm.AnswerRequest(const Bare: string; Accept: Boolean);
+var
+  I: Integer;
+begin
+  I := FRequests.IndexOf(Bare);
+  if I < 0 then Exit;
+  FRequests.Delete(I);
+  if Accept then FLink.SendSubscription(Bare, 'subscribed')
+  else FLink.SendSubscription(Bare, 'unsubscribed');
+  ShowRequests;
+end;
+
+procedure TMainForm.AcceptClick(Sender: TObject);
+var
+  J: string;
+  Groups: TStringList;
+begin
+  if FRequests.Count = 0 then Exit;
+  J := FRequests[0];
+  AnswerRequest(J, True);
+  if Contact(J, False) <> nil then Exit;
+  Groups := TStringList.Create;
+  try
+    AddContact(J, '', Groups);       // mutual, as UIs need it
+  finally
+    Groups.Free;
+  end;
+end;
+
+procedure TMainForm.DeclineClick(Sender: TObject);
+begin
+  if FRequests.Count > 0 then AnswerRequest(FRequests[0], False);
+end;
+
+{ --contact=add:JID[:NAME] | rename:JID:NAME | remove:JID | accept:JID | decline:JID }
+procedure TMainForm.ScriptedContact;
+var
+  L, Groups: TStringList;
+  Op, J, N: string;
+begin
+  L := TStringList.Create;
+  Groups := TStringList.Create;
+  try
+    L.StrictDelimiter := True;
+    L.Delimiter := ':';
+    L.DelimitedText := FContactOp;
+    if L.Count < 2 then
+    begin
+      FContactOp := '';
+      Exit;
+    end;
+    Op := L[0];
+    J := LowerCase(L[1]);
+    N := '';
+    if L.Count > 2 then N := L[2];
+    if (Op = 'accept') or (Op = 'decline') then
+    begin
+      if (FRequests.Count = 0) or (FRequests[0] <> J) then Exit;   // not here yet
+      if Op = 'accept' then AcceptClick(Self) else DeclineClick(Self);
+    end
+    else if not ValidContactJID(J) then Note('error', 'not a contact address: ' + J)
+    else if Op = 'add' then AddContact(J, N, Groups)
+    else if Contact(J, False) = nil then Note('error', J + ' is not a contact')
+    else if Op = 'rename' then FLink.SetContact(J, N, Contact(J, False).Groups, @RosterReply)
+    else if Op = 'remove' then FLink.RemoveContact(J, @RosterReply);
+    FContactOp := '';
+  finally
+    L.Free;
+    Groups.Free;
+  end;
 end;
 
 procedure TMainForm.ProviderReload(Sender: TObject; const AText: string);

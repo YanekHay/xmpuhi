@@ -1,4 +1,4 @@
-{ XMPP link for the client: login, roster, presence, SendIQ matched by id
+{ XMPP link for the client: login, roster (read and edit), presence, SendIQ matched by id
   and from (SPEC 9.2), answers to disco#info / ping / roster pushes and
   service-unavailable for everything else (SPEC 9.3), remote-UI pushes. }
 unit xmpplink;
@@ -8,7 +8,7 @@ unit xmpplink;
 interface
 
 uses
-  Classes, SysUtils, contnrs, ExtCtrls, uxmpp, xmltag, ruimodel;
+  Classes, SysUtils, contnrs, ExtCtrls, DOM, uxmpp, xmltag, ruimodel, ruiparser;
 
 type
   TIqReplyEvent = procedure(Sender: TObject; const IqType, From: string;
@@ -20,6 +20,17 @@ type
   TIqHook = function(Tag: TXMLTag): Boolean of object;
   { Extra disco#info <feature/>s for this requester. }
   TFeatureQuery = function(const From: string): string of object;
+
+  { One roster entry (RFC 6121 2.1.2). }
+  TRosterItem = class
+    JID, Name, Sub: string;      // Sub: none / to / from / both / remove
+    Asked: Boolean;              // our subscription request is waiting for an answer
+    Groups: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+  { Item is freed after the call. }
+  TRosterItemEvent = procedure(Sender: TObject; Item: TRosterItem) of object;
 
   TPendingIq = class
     Id, Expect: string;          // expected 'from' (full JID), '' = own server
@@ -36,14 +47,16 @@ type
     FLoggedIn: Boolean;
     FOnLogin, FOnLogout: TNotifyEvent;
     FOnError, FOnLog: TTextEvent;
-    FOnRoster, FOnPresence: TJidEvent;
+    FOnRoster: TRosterItemEvent;
+    FOnPresence: TJidEvent;
     FOnPush: TPushEvent;
     FOnIq: TIqHook;
     FOnFeatures: TFeatureQuery;
     procedure DoLogin(Sender: TObject);
     procedure DoLogout(Sender: TObject);
     procedure DoError(Sender: TObject; ErrMsg: string);
-    procedure DoRoster(Sender: TObject; JID, Name, Subscription, Group: string);
+    procedure ReadRoster(Q: TXMLTag);
+    function FromOwnAccount(Tag: TXMLTag): Boolean;
     procedure DoStanza(Sender: TObject; Tag: TXMLTag; var Handled: Boolean);
     procedure DoTimer(Sender: TObject);
     procedure HandleIncomingIq(Tag: TXMLTag);
@@ -58,6 +71,13 @@ type
       Ctx: TObject = nil; TimeoutSec: Integer = 30): string;
     procedure SendRaw(const XML: string);
     procedure SendDirectedPresence(const ToJID: string);
+    { Add a contact or change its name and groups (RFC 6121 2.3, 2.4). The
+      list changes when the server's roster push arrives. }
+    procedure SetContact(const JID, AName: string; Groups: TStrings; Cb: TIqReplyEvent);
+    { Also ends the subscriptions in both directions (RFC 6121 2.5). }
+    procedure RemoveContact(const JID: string; Cb: TIqReplyEvent);
+    { Typ: subscribe / subscribed / unsubscribe / unsubscribed. }
+    procedure SendSubscription(const JID, Typ: string);
     procedure Reply(Tag: TXMLTag; const Body: string);
     { AppXML: an optional application condition (SPEC 8). }
     procedure ReplyError(Tag: TXMLTag; const ErrType, Condition: string; const AppXML: string = '');
@@ -67,7 +87,7 @@ type
     property OnLogout: TNotifyEvent read FOnLogout write FOnLogout;
     property OnError: TTextEvent read FOnError write FOnError;
     property OnLog: TTextEvent read FOnLog write FOnLog;
-    property OnRoster: TJidEvent read FOnRoster write FOnRoster;       // JID, subscription
+    property OnRoster: TRosterItemEvent read FOnRoster write FOnRoster;
     property OnPresence: TJidEvent read FOnPresence write FOnPresence; // full JID, type
     property OnPush: TPushEvent read FOnPush write FOnPush;
     property OnIq: TIqHook read FOnIq write FOnIq;
@@ -82,6 +102,8 @@ const
 
 function BareJID(const J: string): string;
 function SameJID(const A, B: string): Boolean;
+{ A bare JID that can be a contact: localpart@domain, nothing else. }
+function ValidContactJID(const J: string): Boolean;
 function TagNS(T: TXMLTag): string;
 function FirstChildTag(T: TXMLTag): TXMLTag;
 
@@ -100,6 +122,30 @@ begin
   // localpart and domain are case-insensitive, the resource is not
   Result := (LowerCase(BareJID(A)) = LowerCase(BareJID(B)))
     and (Copy(A, Length(BareJID(A)) + 1, MaxInt) = Copy(B, Length(BareJID(B)) + 1, MaxInt));
+end;
+
+function ValidContactJID(const J: string): Boolean;
+var
+  I, At: Integer;
+begin
+  Result := False;
+  At := Pos('@', J);
+  if (At < 2) or (At = Length(J)) or (Length(J) > 2047) then Exit;
+  for I := 1 to Length(J) do
+    if (J[I] <= ' ') or (J[I] in ['"', '&', '''', '/', ':', '<', '>', #127])
+       or ((J[I] = '@') and (I <> At)) then Exit;
+  Result := (J[At + 1] <> '.') and (J[Length(J)] <> '.');
+end;
+
+constructor TRosterItem.Create;
+begin
+  Groups := TStringList.Create;
+end;
+
+destructor TRosterItem.Destroy;
+begin
+  Groups.Free;
+  inherited;
 end;
 
 function TagNS(T: TXMLTag): string;
@@ -158,7 +204,6 @@ begin
   FX.OnLogin := @DoLogin;
   FX.OnLogout := @DoLogout;
   FX.OnError := @DoError;
-  FX.OnRoster := @DoRoster;
   FX.OnStanza := @DoStanza;
   Log('connecting ' + JID);
   FX.Login;
@@ -197,9 +242,84 @@ begin
   if Assigned(FOnError) then FOnError(Self, ErrMsg);
 end;
 
-procedure TXmppLink.DoRoster(Sender: TObject; JID, Name, Subscription, Group: string);
+function TXmppLink.FromOwnAccount(Tag: TXMLTag): Boolean;
 begin
-  if Assigned(FOnRoster) then FOnRoster(Self, JID, Subscription);
+  Result := (Tag.GetAttribute('from') = '')
+    or SameJID(Tag.GetAttribute('from'), BareJID(OwnJID));
+end;
+
+procedure TXmppLink.ReadRoster(Q: TXMLTag);
+var
+  D: TXMLDocument;
+  N, G: TDOMNode;
+  E: TDOMElement;
+  It: TRosterItem;
+begin
+  if not Assigned(FOnRoster) then Exit;
+  try
+    D := LoadXML(Q.XML);          // decoded names and every <group>
+  except
+    on X: Exception do
+    begin
+      Log('roster not read: ' + X.Message);
+      Exit;
+    end;
+  end;
+  try
+    N := D.DocumentElement.FirstChild;
+    while N <> nil do
+    begin
+      if (N.NodeType = ELEMENT_NODE) and (N.NodeName = 'item') then
+      begin
+        E := TDOMElement(N);
+        It := TRosterItem.Create;
+        try
+          It.JID := UTF8Encode(E.GetAttribute('jid'));
+          It.Name := UTF8Encode(E.GetAttribute('name'));
+          It.Sub := UTF8Encode(E.GetAttribute('subscription'));
+          if It.Sub = '' then It.Sub := 'none';
+          It.Asked := E.GetAttribute('ask') = 'subscribe';
+          G := E.FirstChild;
+          while G <> nil do
+          begin
+            if (G.NodeType = ELEMENT_NODE) and (G.NodeName = 'group') then
+              It.Groups.Add(UTF8Encode(G.TextContent));
+            G := G.NextSibling;
+          end;
+          if It.JID <> '' then FOnRoster(Self, It);
+        finally
+          It.Free;
+        end;
+      end;
+      N := N.NextSibling;
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TXmppLink.SetContact(const JID, AName: string; Groups: TStrings; Cb: TIqReplyEvent);
+var
+  X: string;
+  I: Integer;
+begin
+  X := '<query xmlns="jabber:iq:roster"><item jid="' + XmlEscape(JID) + '"';
+  if AName <> '' then X := X + ' name="' + XmlEscape(AName) + '"';
+  X := X + '>';
+  for I := 0 to Groups.Count - 1 do
+    X := X + '<group>' + XmlEscape(Groups[I]) + '</group>';
+  SendIQ(BareJID(OwnJID), 'set', X + '</item></query>', Cb);
+end;
+
+procedure TXmppLink.RemoveContact(const JID: string; Cb: TIqReplyEvent);
+begin
+  SendIQ(BareJID(OwnJID), 'set', '<query xmlns="jabber:iq:roster"><item jid="'
+    + XmlEscape(JID) + '" subscription="remove"/></query>', Cb);
+end;
+
+procedure TXmppLink.SendSubscription(const JID, Typ: string);
+begin
+  SendRaw('<presence to="' + XmlEscape(BareJID(JID)) + '" type="' + Typ + '"/>');
 end;
 
 procedure TXmppLink.SendRaw(const XML: string);
@@ -268,7 +388,9 @@ begin
     Result := True;                       // our id: uxmpp must not see it
     From := Tag.GetAttribute('from');
     // SPEC 9.2: accept only from the JID the request went to
-    if not SameJID(From, P.Expect) then
+    // (no from = our own account answered, RFC 6120 8.1.2.1: roster changes)
+    if not SameJID(From, P.Expect)
+       and not ((From = '') and SameJID(P.Expect, BareJID(OwnJID))) then
     begin
       Log('dropped reply ' + P.Id + ' from ' + From + ' (expected ' + P.Expect + ')');
       Exit;
@@ -308,7 +430,7 @@ end;
 
 procedure TXmppLink.HandleIncomingIq(Tag: TXMLTag);
 var
-  Q, Item: TXMLTag;
+  Q: TXMLTag;
   NS, From, Body: string;
   I: Integer;
 begin
@@ -334,15 +456,10 @@ begin
   else if (Tag.GetAttribute('type') = 'get') and (Q.Name = 'ping') and (NS = 'urn:xmpp:ping') then
     Reply(Tag, '')
   else if (Tag.GetAttribute('type') = 'set') and (Q.Name = 'query') and (NS = 'jabber:iq:roster')
-    and ((From = '') or SameJID(From, BareJID(OwnJID))) then
+    and FromOwnAccount(Tag) then
   begin
     // roster push (RFC 6121 2.1.6): only from our own account
-    for I := 0 to Q.ChildTags.Count - 1 do
-    begin
-      Item := Q.ChildTags[I];
-      if Assigned(FOnRoster) then
-        FOnRoster(Self, Item.GetAttribute('jid'), Item.GetAttribute('subscription'));
-    end;
+    ReadRoster(Q);
     Reply(Tag, '');
   end
   else
@@ -359,7 +476,14 @@ begin
   begin
     Typ := Tag.GetAttribute('type');
     if (Typ = 'result') or (Typ = 'error') then
-      Handled := HandleReply(Tag)
+    begin
+      Handled := HandleReply(Tag);
+      // the roster uxmpp asks for at login; uxmpp still sees it (it ends the login)
+      C := FirstChildTag(Tag);
+      if not Handled and (Typ = 'result') and (C <> nil) and (TagNS(C) = 'jabber:iq:roster')
+         and FromOwnAccount(Tag) then
+        ReadRoster(C);
+    end
     else if FLoggedIn then
     begin
       HandleIncomingIq(Tag);
