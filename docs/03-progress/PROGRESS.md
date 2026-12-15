@@ -10,7 +10,7 @@ What has been built and verified so far, how to check it yourself, and what's ne
 
 | Area | State |
 |---|---|
-| Plan and protocol spec | Written: [PLAN.md](../01-plan/PLAN.md), [SPEC.md](../02-spec/SPEC.md) (SPEC draft 0.1, with conformance tests P-01..P-19, C-01..C-20) |
+| Plan and protocol spec | Written: [PLAN.md](../01-plan/PLAN.md), [SPEC.md](../02-spec/SPEC.md) (SPEC draft 0.1, with conformance tests P-01..P-19, C-01..C-20, D-01..D-12, K-01..K-06) |
 | Repository structure | Done: client / bots / tests / server / scripts / vendor skeleton, contribution rules, editor and line-ending settings |
 | Development environment | Done and verified: one script sets up WSL2 Ubuntu with FPC, Lazarus, Prosody (TLS 1.3, local CA), five test accounts and a Python venv |
 | uxmpp: build, TLS, login | **Done and merged upstream.** uxmpp builds with Lazarus 4.4 and logs in over **TLS 1.3** (U0, U1, U2, U4; [norayr/uxmpp PR #1](https://github.com/norayr/uxmpp/pull/1)) |
@@ -18,9 +18,9 @@ What has been built and verified so far, how to check it yourself, and what's ne
 | uxmpp: stanza API (U6), correct entity (U7) | **Done.** `OnStanza`/`SendStanza`/`NewID`/`BoundJID` in uxmpp; `SendIQ` matched by id and `from`, disco#info, ping, roster pushes and `service-unavailable` in the client's `XmppLink` (§7) |
 | uxmpp: framing (U5) | **Partly.** Several stanzas per read are handled (fix on `fix/tls-verify`); chunks without `<` are still dropped and the buffer has no cap |
 | Bots (`bots/`) | **Done:** provider framework, thermostat, poll, evil (§7) |
-| Client (`client/`) | **Done for the MUST tier:** login, contacts, Level-2 renderer, events/patches/pushes, Level-1 fallback (§7) |
-| Designer (`client/view/designform`, `net/ruiprovider`) | **Done:** the user designs a UI for one contact; the contact sees it and every edit live (§8) |
-| Conformance tests | **All green:** P-01..P-19 on both bots (38), C-01..C-20 (20), D-01..D-07 (7), 37 unit tests, 6 TLS cases. One command: `bash scripts/run-tests.sh` |
+| Client (`client/`) | **Done for the MUST tier:** login, contacts (add, edit, remove, requests; §9), Level-2 renderer, events/patches/pushes, Level-1 fallback (§7) |
+| Designer (`client/view/designform`, `net/ruiprovider`) | **Done:** the user designs a UI for one contact; the contact sees it and every edit live (§8). The live view shows what the contact does and can change it (§9) |
+| Conformance tests | **All green:** P-01..P-19 on both bots (38), C-01..C-20 (20), D-01..D-12 (11), K-01..K-06 (6), 42 unit tests, 6 TLS cases. One command: `bash scripts/run-tests.sh` |
 
 ---
 
@@ -313,7 +313,7 @@ Demo screens (scripted runs): the thermostat after "+" (target 21 -> 22 by patch
 
 | Suite | Count | Result |
 |---|---|---|
-| `client/tests/ruitests` (fpcunit, headless) | 37 | pass |
+| `client/tests/ruitests` (fpcunit, headless) | 42 | pass |
 | `tests/provider` P-01..P-19, on thermostat and poll | 38 | pass |
 | `tests/client` C-01..C-20 against `bots.evil` (real client, real server) | 20 | pass (C-18 at unit level: it needs keyboard focus) |
 | `tests/uxmpp/tls_verify_test.sh` | 6 | pass |
@@ -356,3 +356,35 @@ sequenceDiagram
 Screens checked (scripted runs): the designer with 7 widgets; a second client (as thermo) opening alice's UI, every widget at its designed position.
 
 Not tested automatically: mouse dragging in the designer (no X11 automation tool in WSL); moves are covered by D-03 through the same provider path, and by the `MoveIsPatch` unit test.
+
+---
+
+## 9. Live view and contacts (2026-12-15)
+
+**Live view** (`view/liveform`). The designer opens the UI as the contact has it right now, in real controls, and can work in it too.
+
+```mermaid
+sequenceDiagram
+    participant A as alice (live view)
+    participant B as bob (viewer)
+    B->>A: event source=edit1 name=change (while typing)
+    A-->>B: result
+    Note over A: the live view shows bob's text
+    Note over A: alice moves the slider
+    A--)B: patch: set var=slider1 (rev 2)
+    B->>A: event rev=1 with the old slider value (crossed the patch)
+    Note over A: alice's slider value stays, the rest of bob's values are taken
+```
+
+| Part | What it does |
+|---|---|
+| Design widgets | Every input has an event with `trigger="change"`. Before, a text field reported only on Enter and a text area never |
+| `net/ruiprovider` | Keeps each session's current values; `SetValue` validates a change from our side and pushes it with the next tick; a crossed event does not undo it; the values survive structural edits and a re-fetch |
+| `rui/ruidesign` | `SyncDoc` updates the live view's copy in place, so focus and caret stay while both sides work; values that no longer fit the design are dropped |
+| Viewer | At least 80 ms between events, so dragging a slider stays under the provider's limit of 20 events per second |
+
+**Contacts** (RFC 6121). Add, edit (name, groups) and remove under the contact list, and a bar to accept or decline requests; before, a request was ignored silently. The client reads the roster itself, only from its own account, with every group, so editing a name does not lose groups. A request is approved without asking only when the user had added that contact. Losing the mutual subscription ends the open UIs of that contact.
+
+Checked with two real clients (screenshots): a change in alice's live view on bob's screen, the request bar, the contact dialog.
+
+Not tested automatically: typing and dragging with a real mouse and keyboard, and pressing a button inside the live view.

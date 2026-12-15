@@ -74,15 +74,33 @@ The design is saved automatically, per contact, under `~/.config/xmpuhi/designs/
 1. alice shows a **UI** badge in bob's contact list (click her once if the badge is missing; that asks again).
 2. Click **alice@localhost**: her design opens. Every edit she makes appears within a moment: moves and text changes without disturbing what bob typed, added or removed widgets as a refreshed UI that keeps his values.
 
+**alice (live view):** press **Open live view** in the designer, or select bob in the contact list and press **Live view**.
+
+- It shows the UI as bob has it now: what he ticks, types (while he types) and drags appears at once. The line at the bottom says what he did last.
+- It works both ways: whatever alice changes there changes on bob's screen. When she presses a button, bob gets a note that she did.
+- If bob has the UI open in several windows, a list at the top picks one. If he doesn't have it open, the view waits for him.
+
 Only the contact a design was made for can open it, and only with a two-way subscription (`seed_roster.py` sets that up). Anyone else is refused (`forbidden`).
 
-## 5. Client options
+## 5. Contacts
+
+The buttons under the contact list:
+
+- **Add...** takes the address (`name@server`), a name and groups. The contact gets a request; until they answer, the list shows `asked`. UIs work once both sides have accepted.
+- **Edit...** changes the name and the groups of the selected contact.
+- **Remove** asks first, then removes the contact for both directions and closes the UIs between you. A UI you designed for them is kept on disk and works again if you add them back.
+
+When someone adds you, a yellow bar appears under the list: **Accept** makes you contacts of each other, **Decline** refuses. Selecting a contact also opens their UI if they offer one.
+
+## 6. Client options
 
 | Option / variable | Effect |
 |---|---|
 | `--account=NAME` | Log in as `NAME@$XMPUHI_HOST` with `XMPUHI_NAME_PASSWORD` from `.env`, at once |
 | `--open=JID` | Open that contact's UI as soon as it is found (with `--node=NODE` for one of several) |
 | `--design=JID` | Open the designer for that contact after login |
+| `--live=JID` | Open the live view as soon as that contact opens the UI you designed (with `--live-set=ID:VALUE`: change one field in it) |
+| `--contact=OP:JID[:NAME]` | One contact action after login: `add`, `rename`, `remove`, `accept`, `decline` |
 | `--level1` | Use the plain ad-hoc command fallback (XEP-0050) instead of the remote UI |
 | `--event=SOURCE:NAME`, `--shot=FILE.png`, `--quit-after=SECONDS` | For scripted runs and tests: send one event, save a screenshot, quit after a time |
 | `XMPUHI_HOST` | Server domain for `--account` (default `localhost`) |
@@ -90,7 +108,7 @@ Only the contact a design was made for can open it, and only with a two-way subs
 | `XMPUHI_CA_FILE` | An extra CA certificate to trust. Verification is always on; there is no switch to turn it off |
 | `XMPUHI_DESIGN_DIR` | Where designs are stored (default `~/.config/xmpuhi/designs`) |
 
-## 6. Run the tests
+## 7. Run the tests
 
 ```bash
 cd ~/xmpuhi && bash scripts/run-tests.sh      # all builds and suites, several minutes; ends with ALL PASSED
@@ -98,7 +116,7 @@ cd ~/xmpuhi && bash scripts/run-tests.sh      # all builds and suites, several m
 
 The suites one by one are listed in [tests/README.md](../../tests/README.md). Don't run a bot or a client by hand at the same time: the tests log in with the same accounts.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|

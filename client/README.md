@@ -2,10 +2,10 @@
 
 | Folder | Units | Depends on |
 |---|---|---|
-| `net/` | `XmppLink`: login, roster, presence, `SendIQ` matched by id + `from`, `OnStanza`. `RuiProvider`: the client as a provider of designed UIs | `vendor/uxmpp`, `rui/` |
+| `net/` | `XmppLink`: login, roster (read and edit), subscriptions, presence, `SendIQ` matched by id + `from`, `OnStanza`. `RuiProvider`: the client as a provider of designed UIs | `vendor/uxmpp`, `rui/` |
 | `services/` | disco + caps cache, BoB (image) cache, ping, version, `service-unavailable` | `net/` |
 | `rui/` | `RuiModel`, `RuiParser` (all SPEC §9.1 limits), `RuiSession` (rev/struct, event queue, dirty fields), `RuiImage`, `RuiDesign` (a designed UI: to `<ui>`, diff to `<patch>`, value checks) | **nothing from LCL** |
-| `view/` | `MainForm`, `RuiRenderer` (incl. `canvas`), `DesignForm` (the designer) | LCL, `rui/`, `net/` |
+| `view/` | `MainForm`, `RuiRenderer` (incl. `canvas`), `DesignForm` (the designer), `LiveForm` (the contact's open UI, live, both ways), `ContactForm` (add / edit contact) | LCL, `rui/`, `net/` |
 | `tests/` | fpcunit tests for `rui/`, run headless | `rui/` |
 
 Rule: `rui/` must never `uses` an LCL unit (`Forms`, `Controls`, `StdCtrls`, ...). That keeps it testable without a display.
