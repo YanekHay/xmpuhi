@@ -29,7 +29,8 @@ Not done (SHOULD/STRETCH): optional widget sets `#table`, `#chart`, `#media`, `#
 
 | Doc | What's in it |
 |---|---|
-| [docs/00-getting-started/SETUP.md](docs/00-getting-started/SETUP.md) | Dev environment: WSL, Prosody, certificates, accounts |
+| [docs/00-getting-started/SETUP.md](docs/00-getting-started/SETUP.md) | Setup: WSL, toolchain, Prosody, certificates, accounts |
+| [docs/00-getting-started/STARTUP.md](docs/00-getting-started/STARTUP.md) | Starting and using it: bots, client, the two demos, the designer, options, troubleshooting |
 | [docs/00-getting-started/GettingStarted.md](docs/00-getting-started/GettingStarted.md) | Original assignment notes and reference links |
 | [docs/01-plan/PLAN.md](docs/01-plan/PLAN.md) | Goal, decisions, uxmpp work list, architecture, work split, timeline |
 | [docs/02-spec/SPEC.md](docs/02-spec/SPEC.md) | The protocol: widgets, interaction, errors, security rules, tests |
@@ -78,4 +79,4 @@ Already cloned before the submodule moved to the fork? Run:
 git pull && git submodule sync && git submodule update --init
 ```
 
-More detail: [SETUP.md](docs/00-getting-started/SETUP.md).
+More detail: [SETUP.md](docs/00-getting-started/SETUP.md) (setup) and [STARTUP.md](docs/00-getting-started/STARTUP.md) (starting and using it, troubleshooting).

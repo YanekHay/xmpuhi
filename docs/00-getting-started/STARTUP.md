@@ -1,0 +1,112 @@
+# Starting and using xmpuhi
+
+How to run the server, the bots and the client once the environment is set up. Setting the environment up the first time is covered in [SETUP.md](SETUP.md).
+
+Every command runs **inside WSL (Ubuntu)**, one program per terminal. `~/xmpuhi` is the symlink to the repo that `setup-wsl.sh` creates.
+
+## 1. Before you start
+
+| Check | Command | Expected |
+|---|---|---|
+| Prosody is running | `systemctl is-active prosody` | `active` (if not: `sudo systemctl start prosody`, or `sudo service prosody start` on WSL without systemd) |
+| Accounts have passwords | `grep -cE '^XMPUHI_(ALICE\|BOB\|THERMO\|POLL\|EVIL\|MALLORY)_PASSWORD=.' ~/xmpuhi/.env` | `6` |
+| Contacts are set up | `python scripts/seed_roster.py` (venv active) | one `... : both` line per contact (safe to run again) |
+| Client is built | `cd ~/xmpuhi/client && lazbuild --ws=gtk2 xmpuhi.lpi` | `Linking .../client/xmpuhi` |
+
+Rebuild the client after every code change; `lazbuild` only recompiles what changed.
+
+## 2. The programs
+
+| Program | Start with | Logs in as |
+|---|---|---|
+| Client (desktop app) | `cd ~/xmpuhi/client && ./xmpuhi --account=NAME` | `NAME@localhost`, password from `.env` |
+| Thermostat bot | `cd ~/xmpuhi && python -m bots.thermostat` | `thermo@localhost` |
+| Poll bot | `cd ~/xmpuhi && python -m bots.poll` | `poll@localhost` |
+| Evil bot (tests only) | `cd ~/xmpuhi && python -m bots.evil` | `evil@localhost` |
+
+- Bots need the venv: run `source ~/.venvs/xmpuhi/bin/activate` once per terminal. A bot prints `READY <full JID>` when it is logged in; `-v` also logs the XMPP traffic. Stop it with Ctrl+C.
+- One account can only be used by one program at a time. For example, don't run the thermostat bot and `./xmpuhi --account=thermo` together.
+- Without `--account`, the client starts with an empty password: type the JID and password in the top bar and press **Connect**.
+
+## 3. Demo A: a bot provides the UI
+
+```bash
+# terminal 1: the provider
+cd ~/xmpuhi && source ~/.venvs/xmpuhi/bin/activate
+python -m bots.thermostat              # wait for: READY thermo@localhost/...
+
+# terminal 2: the user
+cd ~/xmpuhi/client
+./xmpuhi --account=alice
+```
+
+In the client, contacts that provide a UI show a blue **UI** badge. Click **thermo@localhost** and its panel opens on the right:
+
+- Move the slider or press the buttons: the bot answers, and its live values (temperature, gauge image) keep updating on their own.
+- **Close UI** ends the session; the bot is told and forgets it.
+
+Use `python -m bots.poll` instead for the poll: **Vote** shows the results, and **Next question** replaces the whole UI with a new one.
+
+## 4. Demo B: a person designs a UI for another person
+
+Two clients. alice builds a UI for bob, and bob sees it change while she edits.
+
+```bash
+# terminal 1: the designer
+cd ~/xmpuhi/client && ./xmpuhi --account=alice
+
+# terminal 2: the viewer
+cd ~/xmpuhi/client && ./xmpuhi --account=bob
+```
+
+**alice (designer):**
+
+1. Select **bob@localhost** in the contact list and press **Design UI for contact...**. The designer window opens.
+2. Add widgets from the palette on the left: label, button, text field, text area, checkbox, slider, dropdown, progress bar.
+3. On the canvas: drag a widget to move it, drag the small square in its corner to resize it. Arrow keys move the selected widget by 1 px (Shift: 10 px); Delete removes it.
+4. The property panel on the right sets the window title and the canvas size, and below them the selected widget's text, position, size, value, range, options, enabled and visible (click a widget to select it). **Delete widget** removes it.
+5. The activity list shows what bob does (clicks, submitted values), and the label above it says whether the UI is open on his side (`Live on bob@localhost: 1 window(s)`).
+
+The design is saved automatically, per contact, under `~/.config/xmpuhi/designs/alice@localhost/bob@localhost.xml`, and served whenever alice's client is logged in. Closing the designer window does not stop serving it.
+
+**bob (viewer):**
+
+1. alice shows a **UI** badge in bob's contact list (click her once if the badge is missing; that asks again).
+2. Click **alice@localhost**: her design opens. Every edit she makes appears within a moment: moves and text changes without disturbing what bob typed, added or removed widgets as a refreshed UI that keeps his values.
+
+Only the contact a design was made for can open it, and only with a two-way subscription (`seed_roster.py` sets that up). Anyone else is refused (`forbidden`).
+
+## 5. Client options
+
+| Option / variable | Effect |
+|---|---|
+| `--account=NAME` | Log in as `NAME@$XMPUHI_HOST` with `XMPUHI_NAME_PASSWORD` from `.env`, at once |
+| `--open=JID` | Open that contact's UI as soon as it is found (with `--node=NODE` for one of several) |
+| `--design=JID` | Open the designer for that contact after login |
+| `--level1` | Use the plain ad-hoc command fallback (XEP-0050) instead of the remote UI |
+| `--event=SOURCE:NAME`, `--shot=FILE.png`, `--quit-after=SECONDS` | For scripted runs and tests: send one event, save a screenshot, quit after a time |
+| `XMPUHI_HOST` | Server domain for `--account` (default `localhost`) |
+| `XMPUHI_JID` | JID pre-filled in the top bar |
+| `XMPUHI_CA_FILE` | An extra CA certificate to trust. Verification is always on; there is no switch to turn it off |
+| `XMPUHI_DESIGN_DIR` | Where designs are stored (default `~/.config/xmpuhi/designs`) |
+
+## 6. Run the tests
+
+```bash
+cd ~/xmpuhi && bash scripts/run-tests.sh      # all builds and suites, several minutes; ends with ALL PASSED
+```
+
+The suites one by one are listed in [tests/README.md](../../tests/README.md). Don't run a bot or a client by hand at the same time: the tests log in with the same accounts.
+
+## 7. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `error: Failure: malformed-request` right after `connecting` | No password for that account in `.env`, so an empty one was sent. Run `bash scripts/setup-wsl.sh` (adds missing accounts and passwords), then `python scripts/seed_roster.py`. |
+| `Failure: not-authorized` | Wrong password: `.env` and the server disagree. Run `bash scripts/setup-wsl.sh` again; it sets the server password from `.env`. |
+| `connection refused` / nothing happens after `connecting` | Prosody is not running: `sudo systemctl start prosody`. |
+| `TLS failed: certificate verify failed` | The dev CA isn't trusted or the certificate is for another name. Run `bash scripts/setup-wsl.sh` again (it installs the CA system-wide). |
+| A contact has no **UI** badge | The provider isn't online (bot not started, or the other client not logged in), or there is no design for you. Click the contact to ask again. |
+| `forbidden` when opening a UI | No two-way subscription, or (designer) no design for you: run `python scripts/seed_roster.py`. |
+| Events or UIs go to the wrong window | The same account is logged in twice (for example the thermostat bot and `--account=thermo`). Stop one of them. |
+| The client window doesn't appear | WSLg isn't running: `echo $DISPLAY` should print `:0`. Run `wsl --update` in Windows and restart WSL. |
